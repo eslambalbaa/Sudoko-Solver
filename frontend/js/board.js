@@ -1,0 +1,309 @@
+/**
+ * Renders the 9x9 Sudoku AC-3 board, mini 3x3 candidate domain grids,
+ * Mode 2 interactive editing state, and the SVG directed arc arrow (Xj -> Xi).
+ */
+
+export class SudokuBoard {
+  /**
+   * @param {object} elements
+   * @param {HTMLElement} elements.gridEl
+   * @param {HTMLElement} elements.frameEl
+   * @param {HTMLElement} elements.colCoordsEl
+   * @param {HTMLElement} elements.rowCoordsEl
+   * @param {SVGElement} elements.arcOverlayEl
+   * @param {SVGPathElement} elements.arcArrowPathEl
+   * @param {SVGPathElement} elements.arcArrowShadowEl
+   * @param {SVGCircleElement} elements.arcSourceDotEl
+   */
+  constructor(elements) {
+    this.gridEl = elements.gridEl;
+    this.frameEl = elements.frameEl;
+    this.colCoordsEl = elements.colCoordsEl;
+    this.rowCoordsEl = elements.rowCoordsEl;
+    this.arcOverlayEl = elements.arcOverlayEl;
+    this.arcArrowPathEl = elements.arcArrowPathEl;
+    this.arcArrowShadowEl = elements.arcArrowShadowEl;
+    this.arcSourceDotEl = elements.arcSourceDotEl;
+
+    /** @type {Array<Array<object>>} */
+    this.cells = [];
+    this.onCellSelect = null;
+
+    this.#buildCoordinateHeaders();
+    this.#buildGridCells();
+  }
+
+  /** Populate top (0..8) and left (0..8) axis coordinates matching backend indices. */
+  #buildCoordinateHeaders() {
+    this.colCoordsEl.innerHTML = "";
+    this.rowCoordsEl.innerHTML = "";
+    for (let i = 0; i < 9; i += 1) {
+      const colSpan = document.createElement("span");
+      colSpan.textContent = String(i);
+      this.colCoordsEl.appendChild(colSpan);
+
+      const rowSpan = document.createElement("span");
+      rowSpan.textContent = String(i);
+      this.rowCoordsEl.appendChild(rowSpan);
+    }
+  }
+
+  /** Create 81 reusable cell DOM nodes once so high-speed playback stays smooth. */
+  #buildGridCells() {
+    this.gridEl.innerHTML = "";
+    this.cells = Array.from({ length: 9 }, () => Array(9).fill(null));
+
+    for (let r = 0; r < 9; r += 1) {
+      for (let c = 0; c < 9; c += 1) {
+        const cellEl = document.createElement("div");
+        cellEl.className = "cell";
+        cellEl.dataset.row = String(r);
+        cellEl.dataset.col = String(c);
+        cellEl.setAttribute("role", "gridcell");
+        cellEl.setAttribute("tabindex", "-1");
+        cellEl.setAttribute("aria-label", `Row ${r} Column ${c}`);
+
+        const digitEl = document.createElement("span");
+        digitEl.className = "cell-digit is-hidden";
+
+        const candGridEl = document.createElement("div");
+        candGridEl.className = "cell-candidates is-hidden";
+        const candSpans = [];
+        for (let d = 1; d <= 9; d += 1) {
+          const span = document.createElement("span");
+          span.className = "cand is-absent";
+          span.textContent = String(d);
+          candGridEl.appendChild(span);
+          candSpans.push(span);
+        }
+
+        const roleTagEl = document.createElement("span");
+        roleTagEl.className = "cell-role-tag is-hidden";
+
+        const removedTagEl = document.createElement("span");
+        removedTagEl.className = "removed-pill-tag is-hidden";
+
+        cellEl.append(digitEl, candGridEl, roleTagEl, removedTagEl);
+        cellEl.addEventListener("click", () => {
+          if (typeof this.onCellSelect === "function") {
+            this.onCellSelect(r, c);
+          }
+        });
+
+        this.gridEl.appendChild(cellEl);
+        this.cells[r][c] = {
+          cellEl,
+          digitEl,
+          candGridEl,
+          candSpans,
+          roleTagEl,
+          removedTagEl,
+        };
+      }
+    }
+  }
+
+  /**
+   * Render a single AC-3 trace snapshot onto the 9x9 board.
+   * @param {object} step - Entry from backend trace[i]
+   * @param {number[][]} initialGivens - Locked starting board (0 for empty)
+   * @param {number} stepIdx - Index within trace
+   * @param {object} [options]
+   * @param {boolean} [options.highlightStalled] - Highlight unsettled cells on stalled end state
+   * @param {Set<string>} [options.conflictSet] - Optional red conflict coordinates ("r,c")
+   */
+  renderTraceStep(step, initialGivens, stepIdx, options = {}) {
+    const { highlightStalled = false, conflictSet = null } = options;
+    this.gridEl.classList.remove("is-editable");
+
+    const hasArc =
+      stepIdx > 0 &&
+      Array.isArray(step.xi) &&
+      step.xi[0] >= 0 &&
+      Array.isArray(step.xj) &&
+      step.xj[0] >= 0;
+
+    const xiR = hasArc ? step.xi[0] : -1;
+    const xiC = hasArc ? step.xi[1] : -1;
+    const xjR = hasArc ? step.xj[0] : -1;
+    const xjC = hasArc ? step.xj[1] : -1;
+    const removed = Number(step.removed || 0);
+
+    for (let r = 0; r < 9; r += 1) {
+      for (let c = 0; c < 9; c += 1) {
+        const ref = this.cells[r][c];
+        const givenVal = initialGivens?.[r]?.[c] ?? 0;
+        const boardVal = step.board?.[r]?.[c] ?? 0;
+        const domain = step.domains?.[r]?.[c] ?? [];
+
+        const isXi = hasArc && r === xiR && c === xiC;
+        const isXj = hasArc && r === xjR && c === xjC;
+        const isGiven = givenVal !== 0;
+        const isAssigned = !isGiven && boardVal !== 0;
+        const isJustAssigned = isXi && Boolean(step.assigned) && isAssigned;
+
+        // Reset semantic classes cleanly
+        ref.cellEl.className = "cell";
+        if (isGiven) ref.cellEl.classList.add("cell-given");
+        if (isAssigned) ref.cellEl.classList.add("cell-assigned");
+        if (isJustAssigned) {
+          // Force animation restart when stepping back/forward onto an assignment frame
+          void ref.cellEl.offsetWidth;
+          ref.cellEl.classList.add("cell-just-assigned");
+        }
+        if (isXi) ref.cellEl.classList.add("cell-xi");
+        if (isXj) ref.cellEl.classList.add("cell-xj");
+        if (highlightStalled && !isGiven && !isAssigned) {
+          ref.cellEl.classList.add("cell-stalled");
+        }
+        if (conflictSet && conflictSet.has(`${r},${c}`)) {
+          ref.cellEl.classList.add("cell-conflict");
+        }
+
+        // Solid digit vs mini 3x3 candidate domain grid
+        if (isGiven || isAssigned) {
+          ref.digitEl.textContent = String(isGiven ? givenVal : boardVal);
+          ref.digitEl.classList.remove("is-hidden");
+          ref.candGridEl.classList.add("is-hidden");
+        } else {
+          ref.digitEl.classList.add("is-hidden");
+          ref.candGridEl.classList.remove("is-hidden");
+          const domSet = new Set(domain);
+          for (let d = 1; d <= 9; d += 1) {
+            const span = ref.candSpans[d - 1];
+            const isRemovedHere = isXi && removed === d;
+            span.classList.toggle("candidate-removed", isRemovedHere);
+            span.classList.toggle("is-absent", !domSet.has(d) && !isRemovedHere);
+          }
+        }
+
+        // Role tags (Xi, Xj) and explicit -V pill on target Xi
+        if (isXi) {
+          ref.roleTagEl.textContent = "Xi";
+          ref.roleTagEl.classList.remove("is-hidden");
+          if (removed > 0) {
+            ref.removedTagEl.textContent = `-${removed}`;
+            ref.removedTagEl.classList.remove("is-hidden");
+          } else {
+            ref.removedTagEl.classList.add("is-hidden");
+          }
+        } else if (isXj) {
+          ref.roleTagEl.textContent = "Xj";
+          ref.roleTagEl.classList.remove("is-hidden");
+          ref.removedTagEl.classList.add("is-hidden");
+        } else {
+          ref.roleTagEl.classList.add("is-hidden");
+          ref.removedTagEl.classList.add("is-hidden");
+        }
+      }
+    }
+
+    if (hasArc) {
+      this.#drawArcArrow(xiR, xiC, xjR, xjC);
+    } else {
+      this.clearArcArrow();
+    }
+  }
+
+  /**
+   * Render Mode 2 interactive board for entering custom initial Sudoku clues.
+   * @param {number[][]} board
+   * @param {{r: number, c: number} | null} selectedCell
+   * @param {Set<string>} conflictSet
+   */
+  renderEditableBoard(board, selectedCell, conflictSet) {
+    this.gridEl.classList.add("is-editable");
+    this.clearArcArrow();
+
+    const selR = selectedCell ? selectedCell.r : -1;
+    const selC = selectedCell ? selectedCell.c : -1;
+    const selBoxR = selR >= 0 ? Math.floor(selR / 3) : -1;
+    const selBoxC = selC >= 0 ? Math.floor(selC / 3) : -1;
+
+    for (let r = 0; r < 9; r += 1) {
+      for (let c = 0; c < 9; c += 1) {
+        const ref = this.cells[r][c];
+        const val = board[r][c];
+        const isSelected = r === selR && c === selC;
+        const isPeer =
+          selR >= 0 &&
+          !isSelected &&
+          (r === selR ||
+            c === selC ||
+            (Math.floor(r / 3) === selBoxR && Math.floor(c / 3) === selBoxC));
+        const isConflict = conflictSet.has(`${r},${c}`);
+
+        ref.cellEl.className = "cell";
+        if (val !== 0) ref.cellEl.classList.add("cell-given");
+        if (isPeer) ref.cellEl.classList.add("cell-peer");
+        if (isSelected) ref.cellEl.classList.add("cell-selected");
+        if (isConflict) ref.cellEl.classList.add("cell-conflict");
+
+        ref.candGridEl.classList.add("is-hidden");
+        ref.roleTagEl.classList.add("is-hidden");
+        ref.removedTagEl.classList.add("is-hidden");
+
+        if (val !== 0) {
+          ref.digitEl.textContent = String(val);
+          ref.digitEl.classList.remove("is-hidden");
+        } else {
+          ref.digitEl.textContent = "";
+          ref.digitEl.classList.add("is-hidden");
+        }
+      }
+    }
+  }
+
+  /**
+   * Trigger a shake/error animation on the board frame when an unsolvable board is submitted.
+   */
+  triggerInvalidShake() {
+    this.frameEl.classList.remove("board-shake");
+    void this.frameEl.offsetWidth;
+    this.frameEl.classList.add("board-shake");
+  }
+
+  /**
+   * Draw a curved SVG arc arrow from revised cell Xi -> neighbor Xj
+   * in 900x900 viewBox space, matching standard CSP directed arc notation (Xi, Xj).
+   */
+  #drawArcArrow(xiR, xiC, xjR, xjC) {
+    const startX = xiC * 100 + 50;
+    const startY = xiR * 100 + 50;
+    const endX = xjC * 100 + 50;
+    const endY = xjR * 100 + 50;
+
+    const dx = endX - startX;
+    const dy = endY - startY;
+    const dist = Math.hypot(dx, dy) || 1;
+    const ux = dx / dist;
+    const uy = dy / dist;
+
+    // Trim origin slightly outside Xi's center so candidate digits stay readable
+    const trimStart = Math.min(20, dist * 0.22);
+    const trimEnd = Math.min(26, dist * 0.28);
+    const sx = startX + ux * trimStart;
+    const sy = startY + uy * trimStart;
+    const tx = endX - ux * trimEnd;
+    const ty = endY - uy * trimEnd;
+
+    // Slight perpendicular bend so row/column arcs stay clear across intermediate cells
+    const bend = Math.min(48, Math.max(18, dist * 0.14));
+    const cx = (sx + tx) / 2 - uy * bend;
+    const cy = (sy + ty) / 2 + ux * bend;
+
+    const pathData = `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+    this.arcArrowShadowEl.setAttribute("d", pathData);
+    this.arcArrowPathEl.setAttribute("d", pathData);
+    this.arcSourceDotEl.setAttribute("cx", sx.toFixed(1));
+    this.arcSourceDotEl.setAttribute("cy", sy.toFixed(1));
+  }
+
+  /** Hide the SVG arc arrow overlay. */
+  clearArcArrow() {
+    this.arcArrowShadowEl.setAttribute("d", "");
+    this.arcArrowPathEl.setAttribute("d", "");
+    this.arcSourceDotEl.setAttribute("cx", "-50");
+    this.arcSourceDotEl.setAttribute("cy", "-50");
+  }
+}

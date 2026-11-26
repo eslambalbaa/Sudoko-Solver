@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bikini Bottom Sudoku</title>
+    <link rel="stylesheet" href="css/styles.css">
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "./vendor/three/three.module.min.js",
+            "three/addons/": "./vendor/three/addons/"
+        }
+    }
+    </script>
+</head>
+<body>
+    <div class="ocean-bubbles" aria-hidden="true">
+        <span></span><span></span><span></span>
+        <span></span><span></span><span></span>
+    </div>
+
+    <div class="app-shell">
+        <header class="top-bar">
+            <div class="brand-group">
+                <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
+                    <rect x="1" y="1" width="26" height="26" rx="5" fill="#ffd83b" stroke="#0c2440" stroke-width="2"/>
+                    <line x1="10" y1="2" x2="10" y2="26" stroke="#0c2440" stroke-width="1.5"/>
+                    <line x1="18" y1="2" x2="18" y2="26" stroke="#0c2440" stroke-width="1.5"/>
+                    <line x1="2" y1="10" x2="26" y2="10" stroke="#0c2440" stroke-width="1.5"/>
+                    <line x1="2" y1="18" x2="26" y2="18" stroke="#0c2440" stroke-width="1.5"/>
+                </svg>
+                <div>
+                    <h1 class="brand-title">Bikini Bottom Sudoku</h1>
+                    <p class="brand-subtitle">CSP Sudoku Solver</p>
+                </div>
+            </div>
+
+            <nav class="mode-tabs" role="tablist" aria-label="Game Modes">
+                <button id="mode1Btn" class="mode-tab is-active" role="tab" aria-selected="true" type="button">
+                    Mode 1: Random Puzzle
+                </button>
+                <button id="mode2Btn" class="mode-tab" role="tab" aria-selected="false" type="button">
+                    Mode 2: Custom Input
+                </button>
+            </nav>
+        </header>
+
+        <main class="studio-grid">
+            <section class="panel board-panel" aria-label="Sudoku Workspace">
+                <!-- Mode 1 Toolbar -->
+                <div id="mode1Controls" class="panel-band toolbar">
+                    <div class="slider-group">
+                        <label for="fillCellsRange">Initial Clues</label>
+                        <input id="fillCellsRange" type="range" min="1" max="81" value="40">
+                        <input id="fillCellsNumber" class="number-input" type="number" min="1" max="81" value="40" aria-label="Initial clues count">
+                        <span id="difficultyBadge" class="difficulty-label">Intermediate</span>
+                    </div>
+                    <div class="btn-group">
+                        <button id="generateBtn" class="btn" type="button">Generate</button>
+                        <button id="mode1SolveBtn" class="btn btn-primary" type="button">Solve</button>
+                    </div>
+                </div>
+
+                <!-- Mode 2 Toolbar -->
+                <div id="mode2Controls" class="panel-band toolbar is-hidden">
+                    <div class="btn-group">
+                        <button id="clearBoardBtn" class="btn btn-danger" type="button">Clear Board</button>
+                        <button id="randomCustomBtn" class="btn" type="button">Random Board</button>
+                        <button id="sampleBoardBtn" class="btn" type="button">Sample Board</button>
+                    </div>
+                    <div class="btn-group">
+                        <button id="editBoardBtn" class="btn is-hidden" type="button">Edit Board</button>
+                        <button id="mode2SolveBtn" class="btn btn-primary" type="button">Solve</button>
+                    </div>
+                </div>
+
+                <!-- Status Strip -->
+                <div id="feedbackBanner" class="status-strip is-info" role="status" aria-live="polite">
+                    <span id="feedbackMessage">Generating initial puzzle.</span>
+                </div>
+
+                <!-- 9x9 Grid + Coordinate Axes + SVG Arc Overlay -->
+                <div class="board-stage">
+                    <div class="board-stage-inner">
+                        <div class="board-with-axes">
+                            <div class="axis-corner" aria-hidden="true"></div>
+                            <div id="colCoords" class="col-axis" aria-hidden="true"></div>
+                            <div id="rowCoords" class="row-axis" aria-hidden="true"></div>
+                            <div id="boardFrame" class="board-frame">
+                                <div id="sudokuGrid" class="sudoku-grid" role="grid" aria-label="9 by 9 Sudoku Grid"></div>
+                                <svg id="arcOverlay" class="arc-overlay" viewBox="0 0 900 900" aria-hidden="true">
+                                    <defs>
+                                        <marker id="arcArrowHead" markerWidth="10" markerHeight="8" refX="7" refY="4" orient="auto">
+                                            <polygon points="0 0.8, 8.5 4, 0 7.2, 2 4" fill="#ff5e3a"></polygon>
+                                        </marker>
+                                    </defs>
+                                    <path id="arcArrowShadow" class="arc-path-glow" d=""></path>
+                                    <path id="arcArrowPath" class="arc-path-main" d="" marker-end="url(#arcArrowHead)"></path>
+                                    <circle id="arcSourceDot" class="arc-origin-dot" cx="-50" cy="-50" r="8"></circle>
+                                </svg>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Mode 2 Digit Entry Bar -->
+                <div id="customNumpad" class="custom-keypad is-hidden" aria-label="Digit Entry">
+                    <button class="numpad-btn" data-digit="1" type="button">1</button>
+                    <button class="numpad-btn" data-digit="2" type="button">2</button>
+                    <button class="numpad-btn" data-digit="3" type="button">3</button>
+                    <button class="numpad-btn" data-digit="4" type="button">4</button>
+                    <button class="numpad-btn" data-digit="5" type="button">5</button>
+                    <button class="numpad-btn" data-digit="6" type="button">6</button>
+                    <button class="numpad-btn" data-digit="7" type="button">7</button>
+                    <button class="numpad-btn" data-digit="8" type="button">8</button>
+                    <button class="numpad-btn" data-digit="9" type="button">9</button>
+                    <button class="numpad-btn keypad-clear" data-digit="0" type="button">Clear</button>
+                </div>
+
+                <!-- Playback & Inspection Deck -->
+                <div id="playbackDeck" class="panel-band playback-band">
+                    <div class="status-readout">
+                        <span id="stepCounter" class="step-counter">Step 0 / 0</span>
+                        <span id="arcActionText" class="arc-action-text">Initial Domains: {1, ..., 9}</span>
+                        <span id="stepStateBadge" class="outcome-tag is-hidden"></span>
+                    </div>
+
+                    <input id="stepScrubber" class="scrubber-input" type="range" min="0" max="0" value="0" aria-label="Trace Step Scrubber">
+
+                    <div class="transport-row">
+                        <div class="transport-buttons">
+                            <button id="resetBtn" class="btn" type="button" title="Reset to Step 0 (R)">Reset</button>
+                            <button id="prevStepBtn" class="btn btn-icon" type="button" title="Step Backward (Left Arrow)" aria-label="Step Backward">&lt;</button>
+                            <button id="playPauseBtn" class="btn btn-accent btn-play" type="button" title="Play / Pause (Space)">Play</button>
+                            <button id="nextStepBtn" class="btn btn-icon" type="button" title="Step Forward (Right Arrow)" aria-label="Step Forward">&gt;</button>
+                        </div>
+
+                        <div class="slider-group speed-group">
+                            <label for="speedSlider">Step Delay</label>
+                            <input id="speedSlider" type="range" min="10" max="1000" step="10" value="120">
+                            <span id="speedValueLabel" class="mono-readout">120 ms</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <aside class="side-column">
+                <!-- SpongeBob Mascot Panel -->
+                <section class="panel mascot-panel" aria-label="SpongeBob Companion">
+                    <div class="panel-header">
+                        <h2 class="panel-title">SpongeBob</h2>
+                    </div>
+
+                    <div id="mascotViewport" class="mascot-viewport">
+                        <div id="mascotLoader" class="mascot-loading">
+                            <span id="mascotLoaderText">Loading 3D model...</span>
+                        </div>
+                        <div id="mascotFallback" class="mascot-loading is-hidden">
+                            <span id="mascotFallbackText">3D preview unavailable.</span>
+                        </div>
+                        <span class="mascot-hint">Drag to rotate, click to interact</span>
+                    </div>
+
+                    <div id="mascotBubble" class="dialogue-strip">Ready when you are.</div>
+
+                    <div id="emoteBar" class="emote-deck" aria-label="Mascot Animations">
+                        <div class="emote-group emote-group-motion" data-group="motion" role="group" aria-label="Motion animations">
+                            <button class="emote-btn is-active" data-emote="IDLE" type="button">Idle</button>
+                            <button class="emote-btn" data-emote="WALK" type="button">Walk</button>
+                            <button class="emote-btn" data-emote="RUN" type="button">Run</button>
+                            <button class="emote-btn" data-emote="JUMP" type="button">Jump</button>
+                            <button class="emote-btn" data-emote="THROW" type="button">Throw</button>
+                        </div>
+                        <div class="emote-group emote-group-reactions" data-group="reactions" role="group" aria-label="Reaction animations">
+                            <button class="emote-btn" data-emote="VICTORY" type="button">Victory</button>
+                            <button class="emote-btn" data-emote="FEAR" type="button">Fear</button>
+                            <button class="emote-btn" data-emote="HIT" type="button">Hit</button>
+                            <button class="emote-btn" data-emote="DEATH" type="button">Faint</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Diagnostics & Arc History Panel -->
+                <section class="panel inspector-panel" aria-label="CSP Diagnostics">
+                    <div class="panel-header">
+                        <h2 class="panel-title">CSP Diagnostics</h2>
+                    </div>
+
+                    <div class="metrics-table">
+                        <div class="metric-cell">
+                            <span class="metric-label">Clues</span>
+                            <span id="statGivens" class="metric-value">0</span>
+                        </div>
+                        <div class="metric-cell">
+                            <span class="metric-label">AC-3 Assigned</span>
+                            <span id="statAssigned" class="metric-value">0</span>
+                        </div>
+                        <div class="metric-cell">
+                            <span class="metric-label">Unassigned</span>
+                            <span id="statEmpty" class="metric-value">81</span>
+                        </div>
+                        <div class="metric-cell">
+                            <span id="metricPrimaryLabel" class="metric-label">Generation</span>
+                            <span id="statPrimaryTime" class="metric-value">-</span>
+                        </div>
+                        <div class="metric-cell">
+                            <span class="metric-label">AC-3 Solve</span>
+                            <span id="statAc3Time" class="metric-value">-</span>
+                        </div>
+                        <div class="metric-cell">
+                            <span class="metric-label">Total Request</span>
+                            <span id="statRequestTime" class="metric-value">-</span>
+                        </div>
+                    </div>
+
+                    <div class="legend-row">
+                        <span class="legend-item"><i class="swatch swatch-given"></i>Given</span>
+                        <span class="legend-item"><i class="swatch swatch-assigned"></i>Assigned</span>
+                        <span class="legend-item"><i class="swatch swatch-xi"></i>Xi (Revised)</span>
+                        <span class="legend-item"><i class="swatch swatch-xj"></i>Xj (Neighbor)</span>
+                        <span class="legend-item"><i class="swatch swatch-removed"></i>Removed</span>
+                        <span class="legend-item"><i class="swatch swatch-conflict"></i>Conflict</span>
+                    </div>
+
+                    <div id="traceLogDisclosure" class="trace-disclosure is-open">
+                        <button id="traceLogToggle" class="trace-summary" type="button" aria-expanded="true" aria-controls="traceLogList">
+                            <span>Arc History</span>
+                            <span id="traceLogCount" class="trace-count">0 steps</span>
+                        </button>
+                        <ul id="traceLogList" class="arc-log" aria-label="Arc Reduction Log"></ul>
+                    </div>
+                </section>
+            </aside>
+        </main>
+    </div>
+
+    <script type="module" src="js/app.js"></script>
+</body>
+</html>
