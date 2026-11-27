@@ -65,30 +65,32 @@ void output_json(bool solvable, const AC3_result &result, const solve_timings &t
             return d + "]";
         });
 
-        trace_str += std::format("    {{\n"
-                                 "      \"xi\": [{}, {}],\n"
-                                 "      \"xj\": [{}, {}],\n"
-                                 "      \"removed\": {},\n"
-                                 "      \"assigned\": {},\n"
-                                 "      \"board\": {},\n"
-                                 "      \"domains\": {}\n"
-                                 "    }}{}\n",
+        trace_str += std::format(R"(    {{
+              "xi": [{}, {}],
+              "xj": [{}, {}],
+              "removed": {},
+              "assigned": {},
+              "board": {},
+              "domains": {}
+            }}{}
+        )",
                                  step.xi.r, step.xi.c, step.xj.r, step.xj.c, step.removed_value, step.assigned,
                                  board_json, domains_json, (s + 1 < result.trace.size() ? "," : ""));
     }
 
-    std::cout << std::format("{{\n"
-                             "  \"solvable\": {},\n"
-                             "  \"consistent\": {},\n"
-                             "  \"fully_solved\": {},\n"
-                             "  \"timings\": {{\n"
-                             "    \"generation_ms\": {:.3f},\n"
-                             "    \"validation_ms\": {:.3f},\n"
-                             "    \"ac3_ms\": {:.3f}\n"
-                             "  }},\n"
-                             "  \"trace\": [\n{}"
-                             "  ]\n"
-                             "}}\n",
+    std::cout << std::format(R"({{
+          "solvable": {},
+          "consistent": {},
+          "fully_solved": {},
+          "timings": {{
+            "generation_ms": {:.3f},
+            "validation_ms": {:.3f},
+            "ac3_ms": {:.3f}
+          }},
+          "trace": [
+        {}  ]
+        }}
+        )",
                              solvable, result.consistent, result.fully_solved, timings.generation_ms,
                              timings.validation_ms, timings.ac3_ms, trace_str);
 }
