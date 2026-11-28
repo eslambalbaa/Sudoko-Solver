@@ -32,6 +32,8 @@ export class SudokuBoard {
     this.onCellSelect = null;
     this.isEditableMode = null;
     this.hasVisibleArc = null;
+    this.lastArcKey = "";
+    this.shakeTimeoutId = null;
 
     this.#buildCoordinateHeaders();
     this.#buildGridCells();
@@ -140,14 +142,20 @@ export class SudokuBoard {
    * @param {number} stepIdx - Index within trace
    * @param {object} [options]
    * @param {boolean} [options.highlightStalled] - Highlight unsettled cells on stalled end state
-   * @param {Set<string> | null} [options.activeGuesses] - Currently active backtracking guess coordinates ("r,c")
+   * @param {Set<number> | null} [options.activeGuesses] - Currently active backtracking guess indices (r * 9 + c)
+   * @param {string | null} [options.stepKind] - Optional precomputed step kind
    * @param {Set<string> | null} [options.conflictSet] - Optional red conflict coordinates ("r,c")
    */
   renderTraceStep(step, initialGivens, stepIdx, options = {}) {
-    const { highlightStalled = false, activeGuesses = null, conflictSet = null } = options;
+    const {
+      highlightStalled = false,
+      activeGuesses = null,
+      stepKind: precomputedKind = null,
+      conflictSet = null,
+    } = options;
     this.#setEditableClass(false);
 
-    const stepKind = resolveStepKind(step, stepIdx);
+    const stepKind = precomputedKind || resolveStepKind(step, stepIdx);
     const hasXi = stepIdx > 0 && Array.isArray(step.xi) && step.xi[0] >= 0;
     const hasArc = hasXi && Array.isArray(step.xj) && step.xj[0] >= 0;
 
@@ -160,21 +168,29 @@ export class SudokuBoard {
 
     const isBacktrackGuessStep = stepKind === "backtrack_guess";
     const isContradictionStep = stepKind === "contradiction";
+    const hasActiveGuesses = Boolean(activeGuesses && activeGuesses.size > 0);
+    const hasConflicts = Boolean(conflictSet && conflictSet.size > 0);
 
     for (let r = 0; r < 9; r += 1) {
+      const rowOffset = r * 9;
+      const givenRow = initialGivens?.[r];
+      const boardRow = step.board?.[r];
+      const domRow = step.domains?.[r];
+      const cellRow = this.cells[r];
+
       for (let c = 0; c < 9; c += 1) {
-        const ref = this.cells[r][c];
+        const ref = cellRow[c];
         const cache = ref.cache;
-        const givenVal = initialGivens?.[r]?.[c] ?? 0;
-        const boardVal = step.board?.[r]?.[c] ?? 0;
-        const domain = step.domains?.[r]?.[c] ?? [];
+        const givenVal = givenRow ? givenRow[c] : 0;
+        const boardVal = boardRow ? boardRow[c] : 0;
+        const domain = domRow ? domRow[c] : null;
 
         const isXi = hasXi && r === xiR && c === xiC;
         const isXj = hasArc && r === xjR && c === xjC;
         const isGiven = givenVal !== 0;
         const isWipedOut = isXi && isContradictionStep;
         const isAssigned = !isGiven && !isWipedOut && boardVal !== 0;
-        const isBtAssigned = isAssigned && Boolean(activeGuesses?.has(`${r},${c}`));
+        const isBtAssigned = isAssigned && hasActiveGuesses && activeGuesses.has(rowOffset + c);
         const isJustAssigned = isXi && stepAssigned && isAssigned;
 
         let nextClass = "cell";
@@ -195,7 +211,7 @@ export class SudokuBoard {
         if (highlightStalled && !isGiven && !isAssigned) {
           nextClass += " cell-stalled";
         }
-        if (conflictSet && conflictSet.has(`${r},${c}`) && !nextClass.includes("cell-conflict")) {
+        if (hasConflicts && conflictSet.has(`${r},${c}`) && !nextClass.includes("cell-conflict")) {
           nextClass += " cell-conflict";
         }
 
@@ -244,9 +260,11 @@ export class SudokuBoard {
           }
 
           let domMask = 0;
-          for (let k = 0; k < domain.length; k += 1) {
-            const d = domain[k];
-            if (d >= 1 && d <= 9) domMask |= 1 << d;
+          if (domain) {
+            for (let k = 0; k < domain.length; k += 1) {
+              const d = domain[k];
+              if (d >= 1 && d <= 9) domMask |= 1 << d;
+            }
           }
           const removedCand = isXi && removed >= 1 && removed <= 9 ? removed : 0;
 
@@ -387,12 +405,20 @@ export class SudokuBoard {
   }
 
   /**
-   * Trigger a shake/error animation on the board frame when an unsolvable board is submitted.
+   * Trigger a brief shake/error animation on the board frame when an unsolvable board is submitted.
    */
   triggerInvalidShake() {
+    if (this.shakeTimeoutId !== null) {
+      window.clearTimeout(this.shakeTimeoutId);
+      this.shakeTimeoutId = null;
+    }
     this.frameEl.classList.remove("board-shake");
     window.requestAnimationFrame(() => {
       this.frameEl.classList.add("board-shake");
+      this.shakeTimeoutId = window.setTimeout(() => {
+        this.shakeTimeoutId = null;
+        this.frameEl.classList.remove("board-shake");
+      }, 560);
     });
   }
 
@@ -401,6 +427,10 @@ export class SudokuBoard {
    * in 900x900 viewBox space, matching standard CSP directed arc notation (Xi, Xj).
    */
   #drawArcArrow(xiR, xiC, xjR, xjC) {
+    const arcKey = `${xiR},${xiC},${xjR},${xjC}`;
+    if (this.hasVisibleArc === true && this.lastArcKey === arcKey) return;
+    this.lastArcKey = arcKey;
+
     const startX = xiC * 100 + 50;
     const startY = xiR * 100 + 50;
     const endX = xjC * 100 + 50;
@@ -435,10 +465,11 @@ export class SudokuBoard {
     }
   }
 
-  /** Hide the SVG arc arrow overlay and pause its dash animation. */
+  /** Hide the SVG arc arrow overlay. */
   clearArcArrow() {
     if (this.hasVisibleArc === false) return;
     this.hasVisibleArc = false;
+    this.lastArcKey = "";
     this.arcOverlayEl.classList.add("is-idle");
     this.arcArrowShadowEl.setAttribute("d", "");
     this.arcArrowPathEl.setAttribute("d", "");

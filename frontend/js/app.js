@@ -1,7 +1,7 @@
 /**
  * Main UI controller connecting Mode 1 (Random Puzzle), Mode 2 (Custom Input),
  * live constraint validation, step-by-step AC-3 + Backtracking playback,
- * and SpongeBob companion reactions.
+ * virtualized trace log rendering, and SpongeBob companion reactions.
  */
 
 import {
@@ -21,6 +21,10 @@ import {
 import { SpongeBobMascot } from "./mascot.js";
 import { resolveStepKind, TracePlayback } from "./playback.js";
 import { countFilled, findConflicts, validateCellPlacement } from "./validator.js";
+
+const TRACE_ROW_HEIGHT = 26;
+const TRACE_OVERSCAN = 6;
+const TRACE_LIST_PAD_Y = 4;
 
 const dom = {
   mode1Btn: document.getElementById("mode1Btn"),
@@ -95,7 +99,6 @@ const state = {
   selectedCell: { r: 0, c: 0 },
   customConflictSet: new Set(),
   busy: false,
-  traceLogButtons: [],
   activeTraceLogIdx: -1,
   cachedInitialGivensRef: null,
   cachedGivensCount: 0,
@@ -105,11 +108,26 @@ const state = {
   lastRenderedMode: null,
   lastRenderedSolvable: null,
   lastRenderedHybrid: null,
+  lastOutcomeKey: null,
   lastPlaybackPhase: null,
-  logScrollRafId: null,
+  scrubberMax: "",
+  scrubberRafId: null,
+  pendingScrubberStep: null,
   validationTimerId: null,
   validationAbortController: null,
   validationSeq: 0,
+  virtualLog: {
+    spacerEl: null,
+    pool: [],
+    startIdx: -1,
+    endIdx: -1,
+    scrollTop: 0,
+    pendingScrollTop: null,
+    syncRafId: null,
+    viewportHeight: 170,
+    scrollRafId: null,
+    totalCount: 0,
+  },
 };
 
 const board = new SudokuBoard({
@@ -169,6 +187,10 @@ function setFeedback(tone, message) {
 }
 
 function setOutcomeTag(text, tone = "neutral") {
+  const key = text ? `${tone}:${text}` : "";
+  if (state.lastOutcomeKey === key) return;
+  state.lastOutcomeKey = key;
+
   if (!text) {
     dom.stepStateBadge.classList.add("is-hidden");
     dom.stepStateBadge.textContent = "";
@@ -192,12 +214,18 @@ function setSolverMethodBadge(meta) {
     const contradictions = meta.stats?.contradictions || 0;
     dom.solverMethodBadge.dataset.mode = "hybrid";
     dom.solverMethodBadge.textContent =
-      contradictions > 0 ? `AC-3 + BT (${guesses}G / ${contradictions}C)` : `AC-3 + BT (${guesses}G)`;
+      contradictions > 0
+        ? `AC-3 + BT (${pluralize(guesses, "guess", "guesses")}, ${pluralize(
+            contradictions,
+            "dead end",
+            "dead ends"
+          )})`
+        : `AC-3 + BT (${pluralize(guesses, "guess", "guesses")})`;
     dom.solverMethodBadge.title = `AC-3 with Backtracking fallback: ${pluralize(
       guesses,
       "guess",
       "guesses"
-    )}, ${pluralize(contradictions, "contradiction", "contradictions")}`;
+    )}, ${pluralize(contradictions, "dead end", "dead ends")}`;
   } else {
     dom.solverMethodBadge.dataset.mode = "ac3";
     dom.solverMethodBadge.textContent = "Pure AC-3";
@@ -206,19 +234,17 @@ function setSolverMethodBadge(meta) {
 }
 
 function clearTimingMetrics(mode = state.mode) {
-  dom.metricPrimaryLabel.textContent = mode === "random" ? "Generation" : "Validation";
-  if (dom.metricSolveLabel) dom.metricSolveLabel.textContent = "AC-3 Solve";
+  dom.metricPrimaryLabel.textContent = mode === "random" ? "Generate" : "Validate";
+  if (dom.metricSolveLabel) dom.metricSolveLabel.textContent = "Solve";
   dom.statPrimaryTime.textContent = "-";
   dom.statAc3Time.textContent = "-";
   dom.statRequestTime.textContent = "-";
   setSolverMethodBadge(null);
 }
 
-function renderTimingMetrics(timings, mode, solvable = true, usedBacktracking = false) {
-  dom.metricPrimaryLabel.textContent = mode === "random" ? "Generation" : "Validation";
-  if (dom.metricSolveLabel) {
-    dom.metricSolveLabel.textContent = solvable && usedBacktracking ? "AC-3 + BT" : "AC-3 Solve";
-  }
+function renderTimingMetrics(timings, mode, solvable = true) {
+  dom.metricPrimaryLabel.textContent = mode === "random" ? "Generate" : "Validate";
+  if (dom.metricSolveLabel) dom.metricSolveLabel.textContent = "Solve";
   if (!timings) {
     clearTimingMetrics(mode);
     return;
@@ -256,32 +282,50 @@ function updatePlaybackButtons() {
   const total = playback.totalSteps;
   const idx = playback.stepIdx;
 
-  dom.stepScrubber.disabled = !hasTrace || total === 0;
-  dom.stepScrubber.max = String(total);
-  dom.stepScrubber.value = String(idx);
+  const scrubberDisabled = !hasTrace || total === 0;
+  if (dom.stepScrubber.disabled !== scrubberDisabled) {
+    dom.stepScrubber.disabled = scrubberDisabled;
+  }
+  const maxStr = String(total);
+  if (state.scrubberMax !== maxStr) {
+    state.scrubberMax = maxStr;
+    dom.stepScrubber.max = maxStr;
+  }
+  const idxStr = String(idx);
+  if (dom.stepScrubber.value !== idxStr) {
+    dom.stepScrubber.value = idxStr;
+  }
 
-  dom.resetBtn.disabled = !hasTrace || idx === 0;
-  dom.prevStepBtn.disabled = !hasTrace || idx <= 0;
-  dom.nextStepBtn.disabled = !hasTrace || idx >= total;
-  dom.playPauseBtn.disabled = !hasTrace;
+  const resetDisabled = !hasTrace || idx === 0;
+  const prevDisabled = !hasTrace || idx <= 0;
+  const nextDisabled = !hasTrace || idx >= total;
+  const playDisabled = !hasTrace;
+
+  if (dom.resetBtn.disabled !== resetDisabled) dom.resetBtn.disabled = resetDisabled;
+  if (dom.prevStepBtn.disabled !== prevDisabled) dom.prevStepBtn.disabled = prevDisabled;
+  if (dom.nextStepBtn.disabled !== nextDisabled) dom.nextStepBtn.disabled = nextDisabled;
+  if (dom.playPauseBtn.disabled !== playDisabled) dom.playPauseBtn.disabled = playDisabled;
 }
 
 function handlePlayStateChange(isPlaying) {
-  dom.playPauseBtn.textContent = isPlaying ? "Pause" : "Play";
+  const nextLabel = isPlaying ? "Pause" : "Play";
+  if (dom.playPauseBtn.textContent !== nextLabel) {
+    dom.playPauseBtn.textContent = nextLabel;
+  }
   if (isPlaying) {
     state.lastPlaybackPhase = null;
     mascot.reactSolving(playback.intervalMs);
-    mascot.say("AC-3: Revising constraint arcs.");
+    mascot.say("Revising constraint arcs.");
   } else if (mascot.activeState === "solving" && playback.stepIdx < playback.totalSteps) {
     mascot.reactIdle();
     mascot.say("Playback paused.");
   }
 }
 
-function formatArcActionText(step, stepIdx, depth = 0) {
-  const kind = resolveStepKind(step, stepIdx);
+function formatArcActionText(step, stepIdx, depth = 0, precomputedKind = null) {
+  const kind = precomputedKind || resolveStepKind(step, stepIdx);
   if (kind === "initial") {
-    return "Initial Domains: {1, ..., 9}";
+    return "Initial domains {1..9}";
   }
   const [r1, c1] = step.xi || [-1, -1];
   const [r2, c2] = step.xj || [-1, -1];
@@ -292,44 +336,338 @@ function formatArcActionText(step, stepIdx, depth = 0) {
     return `Backtrack Guess${depthSuffix}: (${r1},${c1}) = ${val}`;
   }
   if (kind === "contradiction") {
-    return `Contradiction: Arc ((${r1},${c1}), (${r2},${c2})) emptied domain (-${step.removed})`;
+    return `Dead end: Arc ((${r1},${c1}), (${r2},${c2})) emptied domain (-${step.removed})`;
   }
   const prefix = depth > 0 ? `[d=${depth}] ` : "";
   return `${prefix}Arc ((${r1},${c1}), (${r2},${c2})): removed ${step.removed}`;
 }
 
-function scrollLogItemLocally(listEl, itemEl) {
-  if (!listEl || !itemEl) return;
-  const listRect = listEl.getBoundingClientRect();
-  const itemRect = itemEl.getBoundingClientRect();
-  if (itemRect.top < listRect.top) {
-    listEl.scrollTop -= listRect.top - itemRect.top;
-  } else if (itemRect.bottom > listRect.bottom) {
-    listEl.scrollTop += itemRect.bottom - listRect.bottom;
+// --------------------------------------------------------------------------
+// Virtualized Solver Trace Log (constant DOM size, zero forced reflows)
+// --------------------------------------------------------------------------
+
+function scheduleTraceScrollWrite(targetScroll) {
+  const vl = state.virtualLog;
+  vl.pendingScrollTop = targetScroll;
+  if (vl.syncRafId !== null) return;
+  vl.syncRafId = window.requestAnimationFrame(() => {
+    vl.syncRafId = null;
+    if (vl.pendingScrollTop !== null) {
+      const target = vl.pendingScrollTop;
+      vl.pendingScrollTop = null;
+      dom.traceLogList.scrollTop = target;
+    }
+  });
+}
+
+function cancelPendingTraceScrollWrite() {
+  const vl = state.virtualLog;
+  vl.pendingScrollTop = null;
+  if (vl.syncRafId !== null) {
+    window.cancelAnimationFrame(vl.syncRafId);
+    vl.syncRafId = null;
   }
 }
 
+function initVirtualTraceLog() {
+  const vl = state.virtualLog;
+  dom.traceLogList.innerHTML = "";
+  const spacer = document.createElement("li");
+  spacer.className = "trace-virtual-spacer";
+  spacer.setAttribute("aria-hidden", "true");
+  dom.traceLogList.appendChild(spacer);
+  vl.spacerEl = spacer;
+  vl.pool = [];
+  vl.scrollTop = 0;
+
+  dom.traceLogList.addEventListener(
+    "scroll",
+    () => {
+      if (vl.scrollRafId !== null) return;
+      vl.scrollRafId = window.requestAnimationFrame(() => {
+        vl.scrollRafId = null;
+        if (vl.pendingScrollTop !== null) return;
+        const actualScroll = dom.traceLogList.scrollTop;
+        if (Math.abs(actualScroll - vl.scrollTop) >= 0.5) {
+          vl.scrollTop = actualScroll;
+          renderVirtualTraceWindow(false);
+        }
+      });
+    },
+    { passive: true }
+  );
+
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const h = entry ? Math.round(entry.contentRect.height) : dom.traceLogList.clientHeight;
+      if (h > 0 && h !== vl.viewportHeight) {
+        vl.viewportHeight = h;
+        renderVirtualTraceWindow(false);
+      }
+    });
+    ro.observe(dom.traceLogList);
+  }
+}
+
+function createVirtualRowSlot() {
+  const li = document.createElement("li");
+  li.className = "trace-virtual-row is-hidden";
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "trace-log-item";
+
+  const label = document.createElement("span");
+  label.className = "trace-log-label";
+
+  const badge = document.createElement("span");
+  badge.className = "trace-log-badge is-hidden";
+
+  btn.append(label, badge);
+  li.appendChild(btn);
+  dom.traceLogList.appendChild(li);
+
+  return {
+    li,
+    btn,
+    label,
+    badge,
+    renderedIdx: -1,
+    renderedActive: false,
+    visible: false,
+  };
+}
+
+function clearVirtualTraceLog() {
+  const vl = state.virtualLog;
+  cancelPendingTraceScrollWrite();
+  vl.totalCount = 0;
+  vl.startIdx = -1;
+  vl.endIdx = -1;
+  vl.scrollTop = 0;
+  state.activeTraceLogIdx = -1;
+  if (vl.spacerEl) {
+    vl.spacerEl.style.height = "0px";
+  }
+  dom.traceLogList.scrollTop = 0;
+  for (let i = 0; i < vl.pool.length; i += 1) {
+    const slot = vl.pool[i];
+    if (slot.visible) {
+      slot.li.classList.add("is-hidden");
+      slot.visible = false;
+      slot.renderedIdx = -1;
+      slot.renderedActive = false;
+    }
+  }
+}
+
+function updateVirtualSlot(slot, idx) {
+  const isActive = idx === state.activeTraceLogIdx;
+  if (slot.renderedIdx === idx) {
+    if (slot.renderedActive !== isActive) {
+      slot.btn.classList.toggle("is-active", isActive);
+      slot.renderedActive = isActive;
+    }
+    return;
+  }
+
+  const step = playback.trace[idx];
+  const kind = playback.getStepKind(idx);
+  const depth = playback.depthByStep[idx] || 0;
+
+  slot.renderedIdx = idx;
+  slot.renderedActive = isActive;
+  slot.li.style.transform = `translate3d(0, ${idx * TRACE_ROW_HEIGHT}px, 0)`;
+  if (!slot.visible) {
+    slot.li.classList.remove("is-hidden");
+    slot.visible = true;
+  }
+
+  let btnClass = "trace-log-item";
+  if (kind === "backtrack_guess") btnClass += " is-bt-guess";
+  else if (kind === "contradiction") btnClass += " is-contradiction";
+  if (isActive) btnClass += " is-active";
+  slot.btn.className = btnClass;
+  slot.btn.dataset.stepIdx = String(idx);
+
+  slot.label.textContent =
+    idx === 0 ? "#0 Initial domains" : `#${idx} ${formatArcActionText(step, idx, depth, kind)}`;
+
+  let badgeText = "";
+  let badgeClass = "trace-log-badge";
+  if (idx > 0) {
+    if (kind === "backtrack_guess" && step.xi?.[0] >= 0) {
+      badgeClass = "trace-log-badge is-bt";
+      badgeText = `BT=${step.board[step.xi[0]][step.xi[1]]}`;
+    } else if (kind === "contradiction") {
+      badgeClass = "trace-log-badge is-error";
+      badgeText = "Ø";
+    } else if (step.assigned && step.xi?.[0] >= 0) {
+      badgeText = `=${step.board[step.xi[0]][step.xi[1]]}`;
+    }
+  }
+
+  if (badgeText) {
+    slot.badge.className = badgeClass;
+    slot.badge.textContent = badgeText;
+  } else {
+    slot.badge.className = "trace-log-badge is-hidden";
+  }
+}
+
+function updateActiveSlotHighlight(prevIdx, nextIdx) {
+  const poolSize = state.virtualLog.pool.length;
+  if (poolSize === 0) return;
+
+  if (prevIdx >= 0) {
+    const prevSlot = state.virtualLog.pool[prevIdx % poolSize];
+    if (prevSlot && prevSlot.renderedIdx === prevIdx && prevSlot.renderedActive) {
+      prevSlot.btn.classList.remove("is-active");
+      prevSlot.renderedActive = false;
+    }
+  }
+  if (nextIdx >= 0) {
+    const nextSlot = state.virtualLog.pool[nextIdx % poolSize];
+    if (nextSlot && nextSlot.renderedIdx === nextIdx && !nextSlot.renderedActive) {
+      nextSlot.btn.classList.add("is-active");
+      nextSlot.renderedActive = true;
+    }
+  }
+}
+
+function renderVirtualTraceWindow(forceRefresh = false, prevActiveIdx = -1) {
+  const vl = state.virtualLog;
+  const total = vl.totalCount;
+  if (total === 0 || !dom.traceLogDisclosure?.classList.contains("is-open")) {
+    return;
+  }
+
+  const viewHeight = vl.viewportHeight || 170;
+  const scrollTop = Math.max(0, vl.scrollTop - TRACE_LIST_PAD_Y);
+  const startIdx = Math.max(0, Math.floor(scrollTop / TRACE_ROW_HEIGHT) - TRACE_OVERSCAN);
+  const visibleRows = Math.ceil(viewHeight / TRACE_ROW_HEIGHT);
+  const endIdx = Math.min(total - 1, startIdx + visibleRows + TRACE_OVERSCAN * 2);
+  const needed = endIdx - startIdx + 1;
+
+  if (!forceRefresh && startIdx === vl.startIdx && endIdx === vl.endIdx) {
+    updateActiveSlotHighlight(prevActiveIdx, state.activeTraceLogIdx);
+    return;
+  }
+
+  if (vl.pool.length < needed) {
+    const targetPool = needed + 4;
+    while (vl.pool.length < targetPool) {
+      vl.pool.push(createVirtualRowSlot());
+    }
+    for (let i = 0; i < vl.pool.length; i += 1) {
+      vl.pool[i].renderedIdx = -1;
+    }
+  }
+
+  const poolSize = vl.pool.length;
+  for (let idx = startIdx; idx <= endIdx; idx += 1) {
+    updateVirtualSlot(vl.pool[idx % poolSize], idx);
+  }
+  for (let i = 0; i < poolSize; i += 1) {
+    const slot = vl.pool[i];
+    if (slot.visible && (slot.renderedIdx < startIdx || slot.renderedIdx > endIdx)) {
+      slot.li.classList.add("is-hidden");
+      slot.visible = false;
+      slot.renderedIdx = -1;
+      slot.renderedActive = false;
+    }
+  }
+
+  vl.startIdx = startIdx;
+  vl.endIdx = endIdx;
+}
+
+function syncVirtualTraceActiveStep(stepIdx, forceRefresh = false) {
+  const prevActiveIdx = state.activeTraceLogIdx;
+  state.activeTraceLogIdx = stepIdx;
+  const vl = state.virtualLog;
+  if (vl.totalCount === 0 || !dom.traceLogDisclosure?.classList.contains("is-open")) {
+    return;
+  }
+
+  const viewHeight = vl.viewportHeight || 170;
+  const innerHeight = Math.max(TRACE_ROW_HEIGHT, viewHeight - TRACE_LIST_PAD_Y * 2);
+  const maxScroll = Math.max(0, vl.totalCount * TRACE_ROW_HEIGHT + TRACE_LIST_PAD_Y * 2 - viewHeight);
+  const rowTop = TRACE_LIST_PAD_Y + stepIdx * TRACE_ROW_HEIGHT;
+  const rowBottom = rowTop + TRACE_ROW_HEIGHT;
+  const currentScroll = vl.scrollTop;
+  let nextScroll = currentScroll;
+
+  if (rowTop < currentScroll + TRACE_LIST_PAD_Y) {
+    nextScroll = Math.max(0, rowTop - TRACE_LIST_PAD_Y);
+  } else if (rowBottom > currentScroll + innerHeight + TRACE_LIST_PAD_Y) {
+    nextScroll = Math.min(maxScroll, Math.max(0, rowBottom - innerHeight - TRACE_LIST_PAD_Y));
+  }
+
+  if (nextScroll !== currentScroll) {
+    vl.scrollTop = nextScroll;
+    scheduleTraceScrollWrite(nextScroll);
+  }
+
+  renderVirtualTraceWindow(forceRefresh, prevActiveIdx);
+}
+
+function populateTraceLog() {
+  const vl = state.virtualLog;
+  cancelPendingTraceScrollWrite();
+  const trace = playback.trace || [];
+  const totalSteps = Math.max(0, trace.length - 1);
+  const btGuesses = playback.meta.stats.backtrack_guesses;
+  dom.traceLogCount.textContent =
+    btGuesses > 0
+      ? `${pluralize(totalSteps, "step", "steps")} (${pluralize(btGuesses, "guess", "guesses")})`
+      : pluralize(totalSteps, "step", "steps");
+
+  vl.totalCount = trace.length;
+  vl.startIdx = -1;
+  vl.endIdx = -1;
+  vl.scrollTop = 0;
+  for (let i = 0; i < vl.pool.length; i += 1) {
+    vl.pool[i].renderedIdx = -1;
+  }
+
+  if (vl.spacerEl) {
+    vl.spacerEl.style.height = `${trace.length * TRACE_ROW_HEIGHT}px`;
+  }
+  dom.traceLogList.scrollTop = 0;
+
+  if (dom.traceLogDisclosure?.classList.contains("is-open")) {
+    const h = dom.traceLogList.clientHeight;
+    if (h > 0) vl.viewportHeight = h;
+  }
+
+  state.activeTraceLogIdx = playback.stepIdx;
+  renderVirtualTraceWindow(true, -1);
+}
+
 function handleFrameRender(step, stepIdx, context) {
-  const { totalSteps, initialGivens, activeGuesses, depth, meta, isPlaying } = context;
+  const { totalSteps, initialGivens, activeGuesses, depth, stepKind, meta, isPlaying } = context;
   const isFinal = stepIdx === totalSteps;
   const highlightStalled = isFinal && !meta.fully_solved;
-  const kind = resolveStepKind(step, stepIdx);
+  const kind = stepKind || resolveStepKind(step, stepIdx);
 
   board.renderTraceStep(step, initialGivens, stepIdx, {
     highlightStalled,
     activeGuesses,
+    stepKind: kind,
   });
 
   dom.stepCounter.textContent = `Step ${stepIdx} / ${totalSteps}`;
-  dom.arcActionText.textContent = formatArcActionText(step, stepIdx, depth);
+  dom.arcActionText.textContent = formatArcActionText(step, stepIdx, depth, kind);
 
   if (kind === "initial") {
     setOutcomeTag(null);
   } else if (kind === "contradiction") {
-    setOutcomeTag("Contradiction", "error");
+    setOutcomeTag("Dead end", "error");
   } else if (kind === "backtrack_guess") {
     const val = step.xi?.[0] >= 0 ? step.board[step.xi[0]][step.xi[1]] : "";
-    setOutcomeTag(`BT Guess ${val}`, "bt");
+    setOutcomeTag(`Guess ${val}`, "bt");
   } else if (!meta.consistent && isFinal) {
     setOutcomeTag("Inconsistent", "error");
   } else if (step.assigned && step.xi?.[0] >= 0) {
@@ -347,13 +685,13 @@ function handleFrameRender(step, stepIdx, context) {
     if (phase !== state.lastPlaybackPhase) {
       state.lastPlaybackPhase = phase;
       if (phase === "bt_guess") {
-        mascot.say(`AC-3 stalled — Backtracking guess at depth ${depth || 1}.`);
+        mascot.say(`AC-3 stalled. Trying a guess at depth ${depth || 1}.`);
       } else if (phase === "contradiction") {
-        mascot.say("Domain wipeout! Contradiction hit — backtracking.");
+        mascot.say("Empty domain hit. Backtracking to another branch.");
       } else if (phase === "mac") {
-        mascot.say(`Propagating AC-3 inside branch (depth ${depth || 1}).`);
+        mascot.say(`Propagating AC-3 at branch depth ${depth || 1}.`);
       } else {
-        mascot.say("AC-3: Revising constraint arcs.");
+        mascot.say("Revising constraint arcs.");
       }
     }
   }
@@ -386,28 +724,12 @@ function handleFrameRender(step, stepIdx, context) {
     state.lastRenderedMode = state.mode;
     state.lastRenderedSolvable = meta.solvable;
     state.lastRenderedHybrid = meta.used_backtracking;
-    renderTimingMetrics(meta.timings, state.mode, meta.solvable, meta.used_backtracking);
+    renderTimingMetrics(meta.timings, state.mode, meta.solvable);
     setSolverMethodBadge(meta);
   }
 
   if (state.activeTraceLogIdx !== stepIdx) {
-    if (state.activeTraceLogIdx >= 0 && state.traceLogButtons[state.activeTraceLogIdx]) {
-      state.traceLogButtons[state.activeTraceLogIdx].classList.remove("is-active");
-    }
-    const activeBtn = state.traceLogButtons[stepIdx];
-    if (activeBtn) {
-      activeBtn.classList.add("is-active");
-      if (dom.traceLogDisclosure?.classList.contains("is-open")) {
-        if (state.logScrollRafId !== null) {
-          window.cancelAnimationFrame(state.logScrollRafId);
-        }
-        state.logScrollRafId = window.requestAnimationFrame(() => {
-          state.logScrollRafId = null;
-          scrollLogItemLocally(dom.traceLogList, activeBtn);
-        });
-      }
-    }
-    state.activeTraceLogIdx = stepIdx;
+    syncVirtualTraceActiveStep(stepIdx);
   }
 
   updatePlaybackButtons();
@@ -418,19 +740,20 @@ function handleTraceComplete(meta) {
     if (meta.used_backtracking) {
       const guesses = meta.stats?.backtrack_guesses || 0;
       const contradictions = meta.stats?.contradictions || 0;
-      setOutcomeTag("Solved (AC-3 + BT)", "success");
-      setFeedback(
-        "success",
-        `AC-3 + Backtracking solved all 81 cells (${pluralize(
-          guesses,
-          "guess",
-          "guesses"
-        )}, ${pluralize(contradictions, "contradiction", "contradictions")}).`
-      );
+      const details =
+        contradictions > 0
+          ? `${pluralize(guesses, "guess", "guesses")}, ${pluralize(
+              contradictions,
+              "dead end",
+              "dead ends"
+            )}`
+          : pluralize(guesses, "guess", "guesses");
+      setOutcomeTag("Solved", "success");
+      setFeedback("success", `Solved all 81 cells with AC-3 + Backtracking (${details}).`);
       mascot.reactVictory(true);
     } else {
-      setOutcomeTag("Solved (AC-3)", "success");
-      setFeedback("success", "Pure AC-3 solved all 81 cells without backtracking.");
+      setOutcomeTag("Solved", "success");
+      setFeedback("success", "Solved all 81 cells with pure AC-3.");
       mascot.reactVictory(false);
     }
   } else if (!meta.consistent) {
@@ -442,61 +765,6 @@ function handleTraceComplete(meta) {
     setFeedback("warning", "Solver stopped with unassigned cells remaining.");
     mascot.reactStalled();
   }
-}
-
-function populateTraceLog() {
-  dom.traceLogList.innerHTML = "";
-  state.traceLogButtons = [];
-  state.activeTraceLogIdx = -1;
-
-  const trace = playback.trace || [];
-  const totalSteps = Math.max(0, trace.length - 1);
-  const btGuesses = playback.meta.stats.backtrack_guesses;
-  dom.traceLogCount.textContent =
-    btGuesses > 0
-      ? `${pluralize(totalSteps, "step", "steps")} · ${btGuesses} BT`
-      : pluralize(totalSteps, "step", "steps");
-
-  const frag = document.createDocumentFragment();
-  trace.forEach((step, idx) => {
-    const kind = resolveStepKind(step, idx);
-    const depth = playback.depthByStep[idx] || 0;
-    const li = document.createElement("li");
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "trace-log-item";
-    if (kind === "backtrack_guess") btn.classList.add("is-bt-guess");
-    else if (kind === "contradiction") btn.classList.add("is-contradiction");
-    btn.dataset.stepIdx = String(idx);
-
-    const label = document.createElement("span");
-    label.textContent = idx === 0 ? "#0 Initial Domains" : `#${idx} ${formatArcActionText(step, idx, depth)}`;
-    btn.appendChild(label);
-
-    if (idx > 0) {
-      if (kind === "backtrack_guess" && step.xi?.[0] >= 0) {
-        const badge = document.createElement("span");
-        badge.className = "trace-log-badge is-bt";
-        badge.textContent = `BT=${step.board[step.xi[0]][step.xi[1]]}`;
-        btn.appendChild(badge);
-      } else if (kind === "contradiction") {
-        const badge = document.createElement("span");
-        badge.className = "trace-log-badge is-error";
-        badge.textContent = "Ø";
-        btn.appendChild(badge);
-      } else if (step.assigned && step.xi?.[0] >= 0) {
-        const badge = document.createElement("span");
-        badge.className = "trace-log-badge";
-        badge.textContent = `=${step.board[step.xi[0]][step.xi[1]]}`;
-        btn.appendChild(badge);
-      }
-    }
-
-    li.appendChild(btn);
-    frag.appendChild(li);
-    state.traceLogButtons.push(btn);
-  });
-  dom.traceLogList.appendChild(frag);
 }
 
 // --------------------------------------------------------------------------
@@ -511,7 +779,7 @@ async function handleGenerateRandom() {
   updateDifficultyBadge(fillCells);
 
   setBusy(true);
-  setFeedback("info", `Generating solvable puzzle (${fillCells} clues)...`);
+  setFeedback("info", `Generating ${fillCells}-clue puzzle...`);
   try {
     const result = await generateRandomBoard(fillCells);
     if (!Array.isArray(result.trace) || result.trace.length === 0) {
@@ -520,10 +788,6 @@ async function handleGenerateRandom() {
     const initialBoard = result.trace[0].board.map((row) => [...row]);
     playback.load(result, initialBoard);
     populateTraceLog();
-    if (state.traceLogButtons[0]) {
-      state.traceLogButtons[0].classList.add("is-active");
-      state.activeTraceLogIdx = 0;
-    }
 
     const ac3Count = playback.meta.stats.ac3_revisions;
     const btGuesses = playback.meta.stats.backtrack_guesses;
@@ -533,10 +797,10 @@ async function handleGenerateRandom() {
           btGuesses,
           "BT guess",
           "BT guesses"
-        )}${contradictions > 0 ? `, ${pluralize(contradictions, "contradiction", "contradictions")}` : ""}`
+        )}${contradictions > 0 ? `, ${pluralize(contradictions, "dead end", "dead ends")}` : ""}`
       : `${pluralize(ac3Count, "AC-3 step", "AC-3 steps")}, pure AC-3`;
 
-    setFeedback("info", `Puzzle generated (${fillCells} clues · ${summary}). Ready to solve.`);
+    setFeedback("info", `Generated ${fillCells}-clue puzzle (${summary}).`);
     mascot.reactGenerate();
   } catch (err) {
     setFeedback("error", err.message);
@@ -590,7 +854,7 @@ function scheduleLiveValidation(r, c, digit, filledCount) {
         return;
       }
 
-      renderTimingMetrics(result.timings, "custom", false, false);
+      renderTimingMetrics(result.timings, "custom", false);
       dom.statAc3Time.textContent = "-";
 
       if (result.timed_out || result.solvable === null) {
@@ -652,10 +916,8 @@ function enterCustomEditMode() {
   dom.customNumpad.classList.remove("is-hidden");
   dom.editBoardBtn.classList.add("is-hidden");
   dom.mode2SolveBtn.disabled = false;
-  dom.traceLogList.innerHTML = "";
+  clearVirtualTraceLog();
   dom.traceLogCount.textContent = "0 steps";
-  state.traceLogButtons = [];
-  state.activeTraceLogIdx = -1;
   state.cachedInitialGivensRef = null;
   state.cachedAssignedCount = -1;
   state.cachedEmptyCount = -1;
@@ -724,7 +986,7 @@ async function handleLoadRandomCustomBoard() {
   cancelPendingLiveValidation();
   const fillCells = Math.max(1, Math.min(81, Number(dom.fillCellsNumber.value) || DEFAULT_FILL_CELLS));
   setBusy(true);
-  setFeedback("info", `Generating solvable interactive puzzle (${fillCells} clues)...`);
+  setFeedback("info", `Generating ${fillCells}-clue puzzle for editing...`);
 
   try {
     const result = await generateRandomBoard(fillCells);
@@ -735,7 +997,7 @@ async function handleLoadRandomCustomBoard() {
     enterCustomEditMode();
     setFeedback(
       "info",
-      `Loaded ${fillCells}-clue puzzle. Fill empty cells to test constraints and solvability.`
+      `Loaded ${fillCells}-clue puzzle. Edit cells to test constraints and solvability.`
     );
     mascot.reactGenerate();
   } catch (err) {
@@ -757,7 +1019,7 @@ async function handleSolveCustom() {
 
   cancelPendingLiveValidation();
   setBusy(true);
-  setFeedback("info", "Validating board and running AC-3 (+ Backtracking if needed)...");
+  setFeedback("info", "Checking solvability and running solver...");
 
   try {
     const result = await solveCustomBoard(state.customBoard);
@@ -778,7 +1040,7 @@ async function handleSolveCustom() {
 
       board.renderEditableBoard(state.customBoard, state.selectedCell, state.customConflictSet);
       board.triggerInvalidShake();
-      renderTimingMetrics(result.timings, "custom", false, false);
+      renderTimingMetrics(result.timings, "custom", false);
       setSolverMethodBadge(null);
       setOutcomeTag("Unsolvable", "error");
       setFeedback(
@@ -798,14 +1060,10 @@ async function handleSolveCustom() {
     const lockedGivens = state.customBoard.map((row) => [...row]);
     playback.load(result, lockedGivens);
     populateTraceLog();
-    if (state.traceLogButtons[0]) {
-      state.traceLogButtons[0].classList.add("is-active");
-      state.activeTraceLogIdx = 0;
-    }
     const methodLabel = playback.meta.used_backtracking ? "AC-3 + Backtracking" : "pure AC-3";
     setFeedback(
       "info",
-      `Solvability confirmed (${formatMs(result.timings?.validation_ms)}). Running ${methodLabel}.`
+      `Board is solvable (${formatMs(result.timings?.validation_ms)}). Solving with ${methodLabel}.`
     );
     playback.play();
   } catch (err) {
@@ -850,7 +1108,7 @@ function switchMode(newMode) {
 
 function triggerManualStepMascot(step, stepIdx) {
   if (!step || stepIdx >= playback.totalSteps) return;
-  const kind = resolveStepKind(step, stepIdx);
+  const kind = playback.getStepKind(stepIdx);
   mascot.reactManualStep(Boolean(step.assigned), kind);
 }
 
@@ -894,7 +1152,7 @@ function bindEvents() {
     enterCustomEditMode();
     setFeedback(
       "info",
-      "Sample board loaded. Press Solve to watch AC-3 with Backtracking fallback."
+      "Sample board loaded. Press Solve to run AC-3 with Backtracking fallback."
     );
     mascot.reactGenerate();
   });
@@ -931,12 +1189,21 @@ function bindEvents() {
   });
   dom.resetBtn.addEventListener("click", () => {
     playback.reset();
-    setFeedback("info", "Reset to Step 0 (Initial Domains: {1, ..., 9}).");
+    setFeedback("info", "Reset to Step 0 (initial domains {1..9}).");
     mascot.reactReset();
     mascot.say("Reset to Step 0.");
   });
   dom.stepScrubber.addEventListener("input", () => {
-    playback.goToStep(Number(dom.stepScrubber.value));
+    state.pendingScrubberStep = Number(dom.stepScrubber.value);
+    if (state.scrubberRafId !== null) return;
+    state.scrubberRafId = window.requestAnimationFrame(() => {
+      state.scrubberRafId = null;
+      if (state.pendingScrubberStep !== null) {
+        const target = state.pendingScrubberStep;
+        state.pendingScrubberStep = null;
+        playback.goToStep(target);
+      }
+    });
   });
 
   dom.speedSlider.addEventListener("input", () => {
@@ -959,6 +1226,12 @@ function bindEvents() {
       const nextOpen = !dom.traceLogDisclosure.classList.contains("is-open");
       dom.traceLogDisclosure.classList.toggle("is-open", nextOpen);
       dom.traceLogToggle.setAttribute("aria-expanded", String(nextOpen));
+      if (nextOpen) {
+        const h = dom.traceLogList.clientHeight;
+        if (h > 0) state.virtualLog.viewportHeight = h;
+        state.virtualLog.scrollTop = dom.traceLogList.scrollTop;
+        syncVirtualTraceActiveStep(playback.stepIdx, true);
+      }
     });
   }
 
@@ -1035,6 +1308,7 @@ function bindEvents() {
 }
 
 async function initApp() {
+  initVirtualTraceLog();
   bindEvents();
   if (
     dom.traceLogDisclosure &&

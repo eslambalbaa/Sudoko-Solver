@@ -29,8 +29,7 @@ class solver
         {
             for (int c = 0; c < COLS; ++c)
             {
-                if (test.board[r][c] == 0)
-                    count++;
+                count += !test.board[r][c];
             }
         }
 

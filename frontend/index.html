@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Bikini Bottom Sudoku</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect x='1' y='1' width='26' height='26' rx='5' fill='%23ffd83b' stroke='%230c2440' stroke-width='2'/%3E%3Cline x1='10' y1='2' x2='10' y2='26' stroke='%230c2440' stroke-width='1.5'/%3E%3Cline x1='18' y1='2' x2='18' y2='26' stroke='%230c2440' stroke-width='1.5'/%3E%3Cline x1='2' y1='10' x2='26' y2='10' stroke='%230c2440' stroke-width='1.5'/%3E%3Cline x1='2' y1='18' x2='26' y2='18' stroke='%230c2440' stroke-width='1.5'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="css/styles.css">
 
     <script type="importmap">
@@ -16,11 +17,6 @@
     </script>
 </head>
 <body>
-    <div class="ocean-bubbles" aria-hidden="true">
-        <span></span><span></span><span></span>
-        <span></span><span></span><span></span>
-    </div>
-
     <div class="app-shell">
         <header class="top-bar">
             <div class="brand-group">
@@ -78,7 +74,7 @@
 
                 <!-- Status Strip -->
                 <div id="feedbackBanner" class="status-strip is-info" role="status" aria-live="polite">
-                    <span id="feedbackMessage">Generating initial puzzle.</span>
+                    <span id="feedbackMessage">Loading puzzle...</span>
                 </div>
 
                 <!-- 9x9 Grid + Coordinate Axes + SVG Arc Overlay -->
@@ -123,7 +119,7 @@
                 <div id="playbackDeck" class="panel-band playback-band">
                     <div class="status-readout">
                         <span id="stepCounter" class="step-counter">Step 0 / 0</span>
-                        <span id="arcActionText" class="arc-action-text">Initial Domains: {1, ..., 9}</span>
+                        <span id="arcActionText" class="arc-action-text">Initial domains {1..9}</span>
                         <span id="stepStateBadge" class="outcome-tag is-hidden"></span>
                     </div>
 
@@ -138,7 +134,7 @@
                         </div>
 
                         <div class="slider-group speed-group">
-                            <label for="speedSlider">Step Delay</label>
+                            <label for="speedSlider">Step delay</label>
                             <input id="speedSlider" type="range" min="10" max="1000" step="10" value="120">
                             <span id="speedValueLabel" class="mono-readout">120 ms</span>
                         </div>
@@ -160,7 +156,7 @@
                         <div id="mascotFallback" class="mascot-loading is-hidden">
                             <span id="mascotFallbackText">3D preview unavailable.</span>
                         </div>
-                        <span class="mascot-hint">Drag to rotate, click to interact</span>
+                        <span class="mascot-hint">Drag to rotate or click</span>
                     </div>
 
                     <div id="mascotBubble" class="dialogue-strip">Ready when you are.</div>
@@ -183,10 +179,10 @@
                 </section>
 
                 <!-- Diagnostics & Solver Trace Panel -->
-                <section class="panel inspector-panel" aria-label="CSP Diagnostics">
+                <section class="panel inspector-panel" aria-label="Diagnostics">
                     <div class="panel-header panel-header-split">
-                        <h2 class="panel-title">CSP Diagnostics</h2>
-                        <span id="solverMethodBadge" class="method-pill is-hidden">Pure AC-3</span>
+                        <h2 class="panel-title">Diagnostics</h2>
+                        <span id="solverMethodBadge" class="method-readout is-hidden">Pure AC-3</span>
                     </div>
 
                     <div class="metrics-table">
@@ -203,15 +199,15 @@
                             <span id="statEmpty" class="metric-value">81</span>
                         </div>
                         <div class="metric-cell">
-                            <span id="metricPrimaryLabel" class="metric-label">Generation</span>
+                            <span id="metricPrimaryLabel" class="metric-label">Generate</span>
                             <span id="statPrimaryTime" class="metric-value">-</span>
                         </div>
                         <div class="metric-cell">
-                            <span id="metricSolveLabel" class="metric-label">AC-3 Solve</span>
+                            <span id="metricSolveLabel" class="metric-label">Solve</span>
                             <span id="statAc3Time" class="metric-value">-</span>
                         </div>
                         <div class="metric-cell">
-                            <span class="metric-label">Total Request</span>
+                            <span class="metric-label">Total</span>
                             <span id="statRequestTime" class="metric-value">-</span>
                         </div>
                     </div>

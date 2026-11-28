@@ -22,6 +22,14 @@ export function resolveStepKind(step, stepIdx) {
   return "ac3";
 }
 
+const KIND_NAMES = ["initial", "ac3", "backtrack_guess", "contradiction"];
+const KIND_CODE = {
+  initial: 0,
+  ac3: 1,
+  backtrack_guess: 2,
+  contradiction: 3,
+};
+
 export class TracePlayback {
   /**
    * @param {object} callbacks
@@ -33,10 +41,12 @@ export class TracePlayback {
     this.callbacks = callbacks;
     this.trace = [];
     this.initialGivens = [];
-    /** @type {Array<Set<string>>} */
+    /** @type {Array<Set<number> | null>} */
     this.activeGuessesByStep = [];
-    /** @type {number[]} */
-    this.depthByStep = [];
+    /** @type {Uint16Array} */
+    this.depthByStep = new Uint16Array(0);
+    /** @type {Uint8Array} */
+    this.kindCodeByStep = new Uint8Array(0);
     this.meta = {
       solvable: false,
       consistent: true,
@@ -62,6 +72,8 @@ export class TracePlayback {
 
   /**
    * Load a backend response into the player and display Frame 0.
+   * Deduplicates immutable active-guess sets across steps so large traces
+   * (10k+ frames) load quickly with minimal GC overhead.
    * @param {object} result
    * @param {number[][]} initialGivens
    */
@@ -70,21 +82,41 @@ export class TracePlayback {
     this.trace = Array.isArray(result.trace) ? result.trace : [];
     this.initialGivens = initialGivens.map((row) => [...row]);
 
-    // Precompute active backtracking guesses and depth per step directly from the trace
-    this.activeGuessesByStep = [];
-    this.depthByStep = [];
-    /** @type {Array<{key: string, r: number, c: number, val: number}>} */
-    let guessStack = [];
+    const len = this.trace.length;
+    this.activeGuessesByStep = new Array(len);
+    this.depthByStep = new Uint16Array(len);
+    this.kindCodeByStep = new Uint8Array(len);
+
+    /** @type {Array<{idx: number, r: number, c: number, val: number}>} */
+    const guessStack = [];
+    /** @type {Set<number> | null} */
+    let currentGuessSet = null;
+
     let countedAc3 = 0;
     let countedGuesses = 0;
     let countedContradictions = 0;
 
-    for (let i = 0; i < this.trace.length; i += 1) {
+    for (let i = 0; i < len; i += 1) {
       const step = this.trace[i];
       const kind = resolveStepKind(step, i);
+      this.kindCodeByStep[i] = KIND_CODE[kind];
 
-      // Any earlier guess whose board value was reverted or replaced has been backtracked
-      guessStack = guessStack.filter((g) => step.board?.[g.r]?.[g.c] === g.val);
+      // Compact guessStack in-place if any earlier guess was reverted or replaced
+      let writeIdx = 0;
+      let stackChanged = false;
+      const board = step.board;
+      for (let g = 0; g < guessStack.length; g += 1) {
+        const entry = guessStack[g];
+        if (board?.[entry.r]?.[entry.c] === entry.val) {
+          if (writeIdx !== g) guessStack[writeIdx] = entry;
+          writeIdx += 1;
+        } else {
+          stackChanged = true;
+        }
+      }
+      if (writeIdx !== guessStack.length) {
+        guessStack.length = writeIdx;
+      }
 
       if (kind === "ac3") {
         countedAc3 += 1;
@@ -94,14 +126,27 @@ export class TracePlayback {
       } else if (kind === "backtrack_guess" && Array.isArray(step.xi) && step.xi[0] >= 0) {
         countedGuesses += 1;
         const [r, c] = step.xi;
-        const val = step.board?.[r]?.[c] ?? 0;
+        const val = board?.[r]?.[c] ?? 0;
         if (val !== 0) {
-          guessStack.push({ key: `${r},${c}`, r, c, val });
+          guessStack.push({ idx: r * 9 + c, r, c, val });
+          stackChanged = true;
         }
       }
 
-      this.activeGuessesByStep.push(new Set(guessStack.map((g) => g.key)));
-      this.depthByStep.push(guessStack.length);
+      if (stackChanged) {
+        if (guessStack.length === 0) {
+          currentGuessSet = null;
+        } else {
+          const nextSet = new Set();
+          for (let g = 0; g < guessStack.length; g += 1) {
+            nextSet.add(guessStack[g].idx);
+          }
+          currentGuessSet = nextSet;
+        }
+      }
+
+      this.activeGuessesByStep[i] = currentGuessSet;
+      this.depthByStep[i] = guessStack.length;
     }
 
     this.meta = {
@@ -125,13 +170,20 @@ export class TracePlayback {
     this.#emitFrame();
   }
 
+  /** Fast O(1) lookup for a precomputed step kind. */
+  getStepKind(idx) {
+    if (idx < 0 || idx >= this.kindCodeByStep.length) return "initial";
+    return KIND_NAMES[this.kindCodeByStep[idx]] || "ac3";
+  }
+
   /** Clear current trace when entering Mode 2 editing. */
   clear() {
     this.pause();
     this.trace = [];
     this.initialGivens = [];
     this.activeGuessesByStep = [];
-    this.depthByStep = [];
+    this.depthByStep = new Uint16Array(0);
+    this.kindCodeByStep = new Uint8Array(0);
     this.stepIdx = 0;
   }
 
@@ -271,6 +323,7 @@ export class TracePlayback {
       initialGivens: this.initialGivens,
       activeGuesses: this.activeGuessesByStep[this.stepIdx] || null,
       depth: this.depthByStep[this.stepIdx] || 0,
+      stepKind: this.getStepKind(this.stepIdx),
       meta: this.meta,
       isPlaying: this.isPlaying,
     });
