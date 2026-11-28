@@ -94,6 +94,7 @@ body {
     pointer-events: none;
     overflow: hidden;
     z-index: 0;
+    contain: strict;
 }
 
 .ocean-bubbles span {
@@ -107,6 +108,7 @@ body {
         transparent 100%
     );
     border: 1px solid rgba(255, 255, 255, 0.48);
+    will-change: transform, opacity;
     animation: riseBubble linear infinite;
 }
 
@@ -118,10 +120,10 @@ body {
 .ocean-bubbles span:nth-child(6) { left: 91%; width: 18px; height: 18px; animation-duration: 13s; animation-delay: 2s; }
 
 @keyframes riseBubble {
-    0% { transform: translateY(0) translateX(0); opacity: 0; }
+    0% { transform: translate3d(0, 0, 0); opacity: 0; }
     15% { opacity: 0.65; }
     85% { opacity: 0.6; }
-    100% { transform: translateY(-110vh) translateX(20px); opacity: 0; }
+    100% { transform: translate3d(20px, -110vh, 0); opacity: 0; }
 }
 
 .app-shell {
@@ -437,6 +439,7 @@ body {
     border-radius: var(--radius-control);
     overflow: hidden;
     background: #ffffff;
+    contain: layout style paint;
 }
 
 .board-frame.board-shake {
@@ -472,7 +475,8 @@ body {
     justify-content: center;
     user-select: none;
     outline: none;
-    transition: background-color 0.12s ease, box-shadow 0.12s ease;
+    contain: layout style;
+    transition: background-color 0.1s ease;
 }
 
 .cell[data-col="8"] { border-right: 0; }
@@ -626,6 +630,11 @@ body {
     height: 100%;
     pointer-events: none;
     z-index: 6;
+    transform: translateZ(0);
+}
+
+.arc-overlay.is-idle .arc-path-main {
+    animation-play-state: paused;
 }
 
 .arc-path-glow {
@@ -796,6 +805,7 @@ body {
     border-bottom: 1px solid var(--line-hairline);
     cursor: grab;
     touch-action: none;
+    contain: strict;
 }
 
 .mascot-viewport:active { cursor: grabbing; }
@@ -1036,6 +1046,7 @@ body {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    contain: layout style paint;
 }
 
 .trace-disclosure:not(.is-open) .arc-log {

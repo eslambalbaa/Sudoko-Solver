@@ -109,23 +109,7 @@ void start_game(game_mode mode)
         std::cin >> fill_cells;
         fill_cells = std::clamp(fill_cells, 1, ROWS * COLS);
         auto gen_start = clock::now();
-        if (fill_cells >= 26)
-        {
-            constexpr int max_attempts = 250;
-            constexpr double max_search_ms = 350.0;
-            for (int attempt = 0; attempt < max_attempts; ++attempt)
-            {
-                initial_state = solver::generate_random(fill_cells);
-                if (solver::solve_ac3(initial_state).fully_solved)
-                    break;
-                if (ms_duration(clock::now() - gen_start).count() >= max_search_ms)
-                    break;
-            }
-        }
-        else
-        {
-            initial_state = solver::generate_random(fill_cells);
-        }
+        initial_state = solver::generate_random(fill_cells);
         timings.generation_ms = ms_duration(clock::now() - gen_start).count();
     }
     else
@@ -150,7 +134,7 @@ void start_game(game_mode mode)
     }
 
     auto ac3_start = clock::now();
-    AC3_result result = solver::solve_ac3(initial_state);
+    AC3_result result = solver::solve_sudoko(initial_state);
     timings.ac3_ms = ms_duration(clock::now() - ac3_start).count();
 
     output_json(true, result, timings);

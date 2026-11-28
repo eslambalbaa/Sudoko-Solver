@@ -40,7 +40,12 @@ export class SpongeBobMascot {
     this.activeState = "idle";
     this.onClipFinishNext = null;
 
-    this.bubbles = [];
+    this.bubbleInstanced = null;
+    this.bubbleData = [];
+    this._bubbleDummy = new THREE.Object3D();
+    this._resizeRafId = null;
+    this._isPageHidden = typeof document !== "undefined" ? document.hidden : false;
+    this._onVisibilityChange = null;
     this.clock = new THREE.Clock();
     this.rafId = null;
     this.resizeObserver = null;
@@ -275,13 +280,13 @@ export class SpongeBobMascot {
     const keyLight = new THREE.DirectionalLight(0xfff8e6, 1.9);
     keyLight.position.set(3.2, 5.2, 4.4);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 16;
-    keyLight.shadow.camera.left = -2.2;
-    keyLight.shadow.camera.right = 2.2;
-    keyLight.shadow.camera.top = 3.2;
-    keyLight.shadow.camera.bottom = -1.2;
+    keyLight.shadow.mapSize.set(512, 512);
+    keyLight.shadow.camera.near = 1.5;
+    keyLight.shadow.camera.far = 11.5;
+    keyLight.shadow.camera.left = -1.6;
+    keyLight.shadow.camera.right = 1.6;
+    keyLight.shadow.camera.top = 2.6;
+    keyLight.shadow.camera.bottom = -0.3;
     this.scene.add(keyLight);
 
     const rimLight = new THREE.DirectionalLight(0x4ad4ff, 0.95);
@@ -310,8 +315,9 @@ export class SpongeBobMascot {
     ring.position.y = 0.003;
     this.scene.add(ring);
 
-    // Ambient 3D floating bubbles
-    const bubbleGeo = new THREE.SphereGeometry(0.055, 14, 14);
+    // Instanced 3D floating bubbles (single GPU draw call)
+    const bubbleCount = 10;
+    const bubbleGeo = new THREE.SphereGeometry(0.055, 12, 12);
     const bubbleMat = new THREE.MeshStandardMaterial({
       color: 0xdff9ff,
       transparent: true,
@@ -319,28 +325,41 @@ export class SpongeBobMascot {
       roughness: 0.1,
       metalness: 0.15,
     });
-    for (let i = 0; i < 10; i += 1) {
-      const b = new THREE.Mesh(bubbleGeo, bubbleMat);
+    this.bubbleInstanced = new THREE.InstancedMesh(bubbleGeo, bubbleMat, bubbleCount);
+    this.bubbleInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bubbleInstanced.frustumCulled = false;
+    this.bubbleData = [];
+    for (let i = 0; i < bubbleCount; i += 1) {
       const scale = 0.55 + Math.random() * 1.1;
-      b.scale.setScalar(scale);
-      b.position.set(
-        (Math.random() - 0.5) * 3.8,
-        Math.random() * 2.8,
-        -0.8 - Math.random() * 1.6
-      );
-      b.userData = {
+      const x = (Math.random() - 0.5) * 3.8;
+      const y = Math.random() * 2.8;
+      const z = -0.8 - Math.random() * 1.6;
+      this.bubbleData.push({
         speed: 0.28 + Math.random() * 0.35,
         phase: Math.random() * Math.PI * 2,
-        baseX: b.position.x,
-      };
-      this.scene.add(b);
-      this.bubbles.push(b);
+        baseX: x,
+        y,
+        z,
+        scale,
+      });
+      this._bubbleDummy.position.set(x, y, z);
+      this._bubbleDummy.scale.setScalar(scale);
+      this._bubbleDummy.updateMatrix();
+      this.bubbleInstanced.setMatrixAt(i, this._bubbleDummy.matrix);
     }
+    this.bubbleInstanced.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.bubbleInstanced);
 
     this.pivot = new THREE.Group();
     this.scene.add(this.pivot);
 
-    this.resizeObserver = new ResizeObserver(() => this.#handleResize());
+    this.resizeObserver = new ResizeObserver(() => {
+      if (this._resizeRafId !== null) return;
+      this._resizeRafId = window.requestAnimationFrame(() => {
+        this._resizeRafId = null;
+        this.#handleResize();
+      });
+    });
     this.resizeObserver.observe(this.viewportEl);
   }
 
@@ -353,7 +372,7 @@ export class SpongeBobMascot {
         (xhr) => {
           if (xhr.lengthComputable && this.loaderTextEl) {
             const pct = Math.min(100, Math.round((xhr.loaded / xhr.total) * 100));
-            this.loaderTextEl.textContent = `Loading SpongeBob 3D… ${pct}%`;
+            this.loaderTextEl.textContent = `Loading SpongeBob 3D... ${pct}%`;
           }
         },
         reject
@@ -363,11 +382,18 @@ export class SpongeBobMascot {
     this.modelRoot = gltf.scene;
     this.pivot.add(this.modelRoot);
 
+    const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     this.modelRoot.traverse((obj) => {
       if (obj.isMesh) {
         obj.castShadow = true;
         obj.receiveShadow = true;
         obj.frustumCulled = false;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          if (mat.map) mat.map.anisotropy = maxAniso;
+          if (mat.normalMap) mat.normalMap.anisotropy = maxAniso;
+        }
       }
     });
 
@@ -418,6 +444,8 @@ export class SpongeBobMascot {
     this.modelRoot.position.x -= center.x;
     this.modelRoot.position.z -= center.z;
     this.modelRoot.position.y -= scaledBox.min.y;
+
+    this.renderer.compile(this.scene, this.camera);
   }
 
   #categoryForClip(shortName) {
@@ -559,9 +587,18 @@ export class SpongeBobMascot {
   }
 
   #startRenderLoop() {
-    const tick = () => {
+    const scheduleTick = () => {
+      if (this.rafId !== null || this._isPageHidden) return;
       this.rafId = window.requestAnimationFrame(tick);
+    };
+
+    const tick = () => {
+      this.rafId = null;
+      if (this._isPageHidden) return;
+      this.rafId = window.requestAnimationFrame(tick);
+
       const dt = Math.min(this.clock.getDelta(), 0.08);
+      const elapsed = this.clock.elapsedTime;
 
       if (this.mixer) {
         this.mixer.update(dt);
@@ -577,18 +614,64 @@ export class SpongeBobMascot {
         }
       }
 
-      for (const b of this.bubbles) {
-        b.position.y += b.userData.speed * dt;
-        b.position.x = b.userData.baseX + Math.sin(this.clock.elapsedTime * 1.4 + b.userData.phase) * 0.09;
-        if (b.position.y > 3.1) {
-          b.position.y = -0.3;
+      if (this.bubbleInstanced && this.bubbleData.length > 0) {
+        const dummy = this._bubbleDummy;
+        for (let i = 0; i < this.bubbleData.length; i += 1) {
+          const b = this.bubbleData[i];
+          b.y += b.speed * dt;
+          if (b.y > 3.1) b.y = -0.3;
+          const x = b.baseX + Math.sin(elapsed * 1.4 + b.phase) * 0.09;
+          dummy.position.set(x, b.y, b.z);
+          dummy.scale.setScalar(b.scale);
+          dummy.updateMatrix();
+          this.bubbleInstanced.setMatrixAt(i, dummy.matrix);
         }
+        this.bubbleInstanced.instanceMatrix.needsUpdate = true;
       }
 
       if (this.renderer && this.scene && this.camera) {
         this.renderer.render(this.scene, this.camera);
       }
     };
-    tick();
+
+    if (typeof document !== "undefined" && !this._onVisibilityChange) {
+      this._onVisibilityChange = () => {
+        this._isPageHidden = document.hidden;
+        if (this._isPageHidden) {
+          if (this.rafId !== null) {
+            window.cancelAnimationFrame(this.rafId);
+            this.rafId = null;
+          }
+        } else {
+          this.clock.getDelta();
+          scheduleTick();
+        }
+      };
+      document.addEventListener("visibilitychange", this._onVisibilityChange);
+    }
+
+    scheduleTick();
+  }
+
+  dispose() {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this._resizeRafId !== null) {
+      window.cancelAnimationFrame(this._resizeRafId);
+      this._resizeRafId = null;
+    }
+    if (this._onVisibilityChange && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this._onVisibilityChange);
+      this._onVisibilityChange = null;
+    }
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+    if (this.renderer) {
+      this.renderer.dispose();
+    }
   }
 }

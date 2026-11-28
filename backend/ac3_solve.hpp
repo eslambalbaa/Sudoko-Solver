@@ -3,37 +3,101 @@
 #include <algorithm>
 #include <queue>
 
-inline AC3_result solver::solve_ac3(state initial)
+inline AC3_result solver::solve_sudoko(state initial)
 {
     AC3_result result;
-
-    // put initial domain
-    std::array<std::array<std::vector<int>, COLS>, ROWS> domains;
-    for (int r = 0; r < ROWS; ++r)
+    if (!initial.is_valid())
     {
-        for (int c = 0; c < COLS; ++c)
-        {
-            if (initial.board[r][c] != 0)
-                domains[r][c] = {initial.board[r][c]};
-            else
-                domains[r][c] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
-        }
+        result.consistent = false;
+        return result;
     }
 
-    result.trace.push_back({initial.board, domains});
+    result.consistent = backtrack_ac3(initial, result);
+    result.fully_solved = result.consistent and (count_zeros(initial) == 0);
+    return result;
+}
 
-    // fill the queue with all arcs
-    std::queue<std::pair<cell, cell>> q;
+inline bool solver::backtrack_ac3(state &current, AC3_result &full_result,
+                                  std::array<std::array<std::vector<int>, COLS>, ROWS> current_domains,
+                                  cell guessed_cell)
+{
+    AC3_result ac3_res = solve_ac3(current, std::move(current_domains), guessed_cell);
+    int start_idx = full_result.trace.empty() ? 0 : 1;
+    full_result.trace.insert(full_result.trace.end(), ac3_res.trace.begin() + start_idx, ac3_res.trace.end());
+
+    if (!ac3_res.consistent)
+        return false;
+
+    state reduced_board{};
+    reduced_board.board = ac3_res.trace.back().board;
+    const auto &domains = ac3_res.trace.back().domains;
+
+    if (ac3_res.fully_solved)
+    {
+        current = reduced_board;
+        return true;
+    }
+
     for (int r = 0; r < ROWS; ++r)
     {
         for (int c = 0; c < COLS; ++c)
         {
-            for (cell xj : get_neighbors(r, c))
+            if (reduced_board.board[r][c] == 0)
             {
-                q.push({{r, c}, xj});
+                for (auto &element : domains[r][c])
+                {
+                    state next_board = reduced_board;
+                    next_board.board[r][c] = element;
+
+                    auto next_domains = domains;
+                    next_domains[r][c] = {element};
+                    full_result.trace.push_back({next_board.board, next_domains, {r, c}, {-1, -1}, 0, true});
+
+                    if (backtrack_ac3(next_board, full_result, next_domains, {r, c}))
+                    {
+                        current = next_board;
+                        return true;
+                    }
+                }
+                return false;
             }
         }
     }
+    return false;
+}
+
+inline AC3_result solver::solve_ac3(state initial, std::array<std::array<std::vector<int>, COLS>, ROWS> domains,
+                                    cell guessed_cell)
+{
+    AC3_result result;
+    std::queue<std::pair<cell, cell>> q;
+
+    if (guessed_cell.r == -1)
+    {
+        // put initial domain
+        for (int r = 0; r < ROWS; ++r)
+        {
+            for (int c = 0; c < COLS; ++c)
+            {
+                if (initial.board[r][c] != 0)
+                    domains[r][c] = {initial.board[r][c]};
+                else
+                    domains[r][c] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+                // fill the queue with all arcs
+                for (cell xj : get_neighbors(r, c))
+                {
+                    q.push({{r, c}, xj});
+                }
+            }
+        }
+    }
+    else
+    {
+        for (cell xk : get_neighbors(guessed_cell.r, guessed_cell.c))
+            q.push({xk, guessed_cell});
+    }
+
+    result.trace.push_back({initial.board, domains});
 
     while (!q.empty())
     {
@@ -45,6 +109,7 @@ inline AC3_result solver::solve_ac3(state initial)
         {
             if (domains[xi.r][xi.c].empty())
             {
+                initial.board[xi.r][xi.c] = 0;
                 result.consistent = false;
                 result.trace.push_back({initial.board, domains, xi, xj, removed, false});
                 return result;

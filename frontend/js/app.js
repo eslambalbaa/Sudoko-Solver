@@ -1,6 +1,7 @@
 /**
  * Main UI controller connecting Mode 1 (Random Puzzle), Mode 2 (Custom Input),
- * live constraint validation, step-by-step AC-3 trace playback, and SpongeBob.
+ * live constraint validation, step-by-step AC-3 + Backtracking playback,
+ * and SpongeBob companion reactions.
  */
 
 import {
@@ -18,7 +19,7 @@ import {
   MIN_SPEED_MS,
 } from "./config.js";
 import { SpongeBobMascot } from "./mascot.js";
-import { TracePlayback } from "./playback.js";
+import { resolveStepKind, TracePlayback } from "./playback.js";
 import { countFilled, findConflicts, validateCellPlacement } from "./validator.js";
 
 const dom = {
@@ -72,10 +73,12 @@ const dom = {
   mascotFallbackText: document.getElementById("mascotFallbackText"),
   emoteBar: document.getElementById("emoteBar"),
 
+  solverMethodBadge: document.getElementById("solverMethodBadge"),
   statGivens: document.getElementById("statGivens"),
   statAssigned: document.getElementById("statAssigned"),
   statEmpty: document.getElementById("statEmpty"),
   metricPrimaryLabel: document.getElementById("metricPrimaryLabel"),
+  metricSolveLabel: document.getElementById("metricSolveLabel"),
   statPrimaryTime: document.getElementById("statPrimaryTime"),
   statAc3Time: document.getElementById("statAc3Time"),
   statRequestTime: document.getElementById("statRequestTime"),
@@ -93,6 +96,17 @@ const state = {
   customConflictSet: new Set(),
   busy: false,
   traceLogButtons: [],
+  activeTraceLogIdx: -1,
+  cachedInitialGivensRef: null,
+  cachedGivensCount: 0,
+  cachedAssignedCount: -1,
+  cachedEmptyCount: -1,
+  lastRenderedTimingsRef: null,
+  lastRenderedMode: null,
+  lastRenderedSolvable: null,
+  lastRenderedHybrid: null,
+  lastPlaybackPhase: null,
+  logScrollRafId: null,
   validationTimerId: null,
   validationAbortController: null,
   validationSeq: 0,
@@ -139,6 +153,10 @@ function formatMs(val) {
   return `${Math.round(num)} ms`;
 }
 
+function pluralize(count, singular, plural) {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 function highlightActiveEmote(category) {
   dom.emoteBar.querySelectorAll(".emote-btn").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.emote === category);
@@ -161,15 +179,46 @@ function setOutcomeTag(text, tone = "neutral") {
   dom.stepStateBadge.dataset.tone = tone;
 }
 
+function setSolverMethodBadge(meta) {
+  if (!dom.solverMethodBadge) return;
+  if (!meta) {
+    dom.solverMethodBadge.classList.add("is-hidden");
+    dom.solverMethodBadge.textContent = "";
+    return;
+  }
+  dom.solverMethodBadge.classList.remove("is-hidden");
+  if (meta.used_backtracking) {
+    const guesses = meta.stats?.backtrack_guesses || 0;
+    const contradictions = meta.stats?.contradictions || 0;
+    dom.solverMethodBadge.dataset.mode = "hybrid";
+    dom.solverMethodBadge.textContent =
+      contradictions > 0 ? `AC-3 + BT (${guesses}G / ${contradictions}C)` : `AC-3 + BT (${guesses}G)`;
+    dom.solverMethodBadge.title = `AC-3 with Backtracking fallback: ${pluralize(
+      guesses,
+      "guess",
+      "guesses"
+    )}, ${pluralize(contradictions, "contradiction", "contradictions")}`;
+  } else {
+    dom.solverMethodBadge.dataset.mode = "ac3";
+    dom.solverMethodBadge.textContent = "Pure AC-3";
+    dom.solverMethodBadge.title = "Solved entirely by AC-3 without backtracking";
+  }
+}
+
 function clearTimingMetrics(mode = state.mode) {
-  dom.metricPrimaryLabel.textContent = mode === "random" ? "Generation" : "Backtracking";
+  dom.metricPrimaryLabel.textContent = mode === "random" ? "Generation" : "Validation";
+  if (dom.metricSolveLabel) dom.metricSolveLabel.textContent = "AC-3 Solve";
   dom.statPrimaryTime.textContent = "-";
   dom.statAc3Time.textContent = "-";
   dom.statRequestTime.textContent = "-";
+  setSolverMethodBadge(null);
 }
 
-function renderTimingMetrics(timings, mode, solvable = true) {
-  dom.metricPrimaryLabel.textContent = mode === "random" ? "Generation" : "Backtracking";
+function renderTimingMetrics(timings, mode, solvable = true, usedBacktracking = false) {
+  dom.metricPrimaryLabel.textContent = mode === "random" ? "Generation" : "Validation";
+  if (dom.metricSolveLabel) {
+    dom.metricSolveLabel.textContent = solvable && usedBacktracking ? "AC-3 + BT" : "AC-3 Solve";
+  }
   if (!timings) {
     clearTimingMetrics(mode);
     return;
@@ -220,6 +269,7 @@ function updatePlaybackButtons() {
 function handlePlayStateChange(isPlaying) {
   dom.playPauseBtn.textContent = isPlaying ? "Pause" : "Play";
   if (isPlaying) {
+    state.lastPlaybackPhase = null;
     mascot.reactSolving(playback.intervalMs);
     mascot.say("AC-3: Revising constraint arcs.");
   } else if (mascot.activeState === "solving" && playback.stepIdx < playback.totalSteps) {
@@ -228,13 +278,24 @@ function handlePlayStateChange(isPlaying) {
   }
 }
 
-function formatArcActionText(step, stepIdx) {
-  if (stepIdx === 0 || !step.xi || step.xi[0] < 0) {
+function formatArcActionText(step, stepIdx, depth = 0) {
+  const kind = resolveStepKind(step, stepIdx);
+  if (kind === "initial") {
     return "Initial Domains: {1, ..., 9}";
   }
-  const [r1, c1] = step.xi;
-  const [r2, c2] = step.xj;
-  return `Arc ((${r1},${c1}), (${r2},${c2})): removed ${step.removed}`;
+  const [r1, c1] = step.xi || [-1, -1];
+  const [r2, c2] = step.xj || [-1, -1];
+
+  if (kind === "backtrack_guess") {
+    const val = step.board?.[r1]?.[c1] ?? 0;
+    const depthSuffix = depth > 0 ? ` [d=${depth}]` : "";
+    return `Backtrack Guess${depthSuffix}: (${r1},${c1}) = ${val}`;
+  }
+  if (kind === "contradiction") {
+    return `Contradiction: Arc ((${r1},${c1}), (${r2},${c2})) emptied domain (-${step.removed})`;
+  }
+  const prefix = depth > 0 ? `[d=${depth}] ` : "";
+  return `${prefix}Arc ((${r1},${c1}), (${r2},${c2})): removed ${step.removed}`;
 }
 
 function scrollLogItemLocally(listEl, itemEl) {
@@ -249,40 +310,104 @@ function scrollLogItemLocally(listEl, itemEl) {
 }
 
 function handleFrameRender(step, stepIdx, context) {
-  const { totalSteps, initialGivens, meta } = context;
+  const { totalSteps, initialGivens, activeGuesses, depth, meta, isPlaying } = context;
   const isFinal = stepIdx === totalSteps;
   const highlightStalled = isFinal && !meta.fully_solved;
+  const kind = resolveStepKind(step, stepIdx);
 
-  board.renderTraceStep(step, initialGivens, stepIdx, { highlightStalled });
+  board.renderTraceStep(step, initialGivens, stepIdx, {
+    highlightStalled,
+    activeGuesses,
+  });
 
   dom.stepCounter.textContent = `Step ${stepIdx} / ${totalSteps}`;
-  dom.arcActionText.textContent = formatArcActionText(step, stepIdx);
+  dom.arcActionText.textContent = formatArcActionText(step, stepIdx, depth);
 
-  if (stepIdx === 0) {
+  if (kind === "initial") {
     setOutcomeTag(null);
+  } else if (kind === "contradiction") {
+    setOutcomeTag("Contradiction", "error");
+  } else if (kind === "backtrack_guess") {
+    const val = step.xi?.[0] >= 0 ? step.board[step.xi[0]][step.xi[1]] : "";
+    setOutcomeTag(`BT Guess ${val}`, "bt");
   } else if (!meta.consistent && isFinal) {
     setOutcomeTag("Inconsistent", "error");
-  } else if (step.assigned) {
+  } else if (step.assigned && step.xi?.[0] >= 0) {
     setOutcomeTag(`Assigned ${step.board[step.xi[0]][step.xi[1]]}`, "success");
   } else {
     setOutcomeTag(null);
   }
 
-  const givensCount = countFilled(initialGivens);
-  const currentFilled = countFilled(step.board);
-  dom.statGivens.textContent = String(givensCount);
-  dom.statAssigned.textContent = String(Math.max(0, currentFilled - givensCount));
-  dom.statEmpty.textContent = String(81 - currentFilled);
-  renderTimingMetrics(meta.timings, state.mode, meta.solvable);
+  // Update SpongeBob speech bubble on solver phase transitions during auto-playback
+  if (isPlaying && !isFinal) {
+    let phase = depth > 0 ? "mac" : "ac3";
+    if (kind === "backtrack_guess") phase = "bt_guess";
+    else if (kind === "contradiction") phase = "contradiction";
 
-  const isLogOpen = dom.traceLogDisclosure?.classList.contains("is-open");
-  for (let i = 0; i < state.traceLogButtons.length; i += 1) {
-    const btn = state.traceLogButtons[i];
-    const active = i === stepIdx;
-    btn.classList.toggle("is-active", active);
-    if (active && isLogOpen) {
-      scrollLogItemLocally(dom.traceLogList, btn);
+    if (phase !== state.lastPlaybackPhase) {
+      state.lastPlaybackPhase = phase;
+      if (phase === "bt_guess") {
+        mascot.say(`AC-3 stalled — Backtracking guess at depth ${depth || 1}.`);
+      } else if (phase === "contradiction") {
+        mascot.say("Domain wipeout! Contradiction hit — backtracking.");
+      } else if (phase === "mac") {
+        mascot.say(`Propagating AC-3 inside branch (depth ${depth || 1}).`);
+      } else {
+        mascot.say("AC-3: Revising constraint arcs.");
+      }
     }
+  }
+
+  if (state.cachedInitialGivensRef !== initialGivens) {
+    state.cachedInitialGivensRef = initialGivens;
+    state.cachedGivensCount = countFilled(initialGivens);
+    dom.statGivens.textContent = String(state.cachedGivensCount);
+  }
+  const givensCount = state.cachedGivensCount;
+  const currentFilled = countFilled(step.board);
+  const assignedCount = Math.max(0, currentFilled - givensCount);
+  if (state.cachedAssignedCount !== assignedCount) {
+    state.cachedAssignedCount = assignedCount;
+    dom.statAssigned.textContent = String(assignedCount);
+  }
+  const emptyCount = 81 - currentFilled;
+  if (state.cachedEmptyCount !== emptyCount) {
+    state.cachedEmptyCount = emptyCount;
+    dom.statEmpty.textContent = String(emptyCount);
+  }
+
+  if (
+    state.lastRenderedTimingsRef !== meta.timings ||
+    state.lastRenderedMode !== state.mode ||
+    state.lastRenderedSolvable !== meta.solvable ||
+    state.lastRenderedHybrid !== meta.used_backtracking
+  ) {
+    state.lastRenderedTimingsRef = meta.timings;
+    state.lastRenderedMode = state.mode;
+    state.lastRenderedSolvable = meta.solvable;
+    state.lastRenderedHybrid = meta.used_backtracking;
+    renderTimingMetrics(meta.timings, state.mode, meta.solvable, meta.used_backtracking);
+    setSolverMethodBadge(meta);
+  }
+
+  if (state.activeTraceLogIdx !== stepIdx) {
+    if (state.activeTraceLogIdx >= 0 && state.traceLogButtons[state.activeTraceLogIdx]) {
+      state.traceLogButtons[state.activeTraceLogIdx].classList.remove("is-active");
+    }
+    const activeBtn = state.traceLogButtons[stepIdx];
+    if (activeBtn) {
+      activeBtn.classList.add("is-active");
+      if (dom.traceLogDisclosure?.classList.contains("is-open")) {
+        if (state.logScrollRafId !== null) {
+          window.cancelAnimationFrame(state.logScrollRafId);
+        }
+        state.logScrollRafId = window.requestAnimationFrame(() => {
+          state.logScrollRafId = null;
+          scrollLogItemLocally(dom.traceLogList, activeBtn);
+        });
+      }
+    }
+    state.activeTraceLogIdx = stepIdx;
   }
 
   updatePlaybackButtons();
@@ -290,53 +415,88 @@ function handleFrameRender(step, stepIdx, context) {
 
 function handleTraceComplete(meta) {
   if (meta.fully_solved) {
-    setOutcomeTag("Solved", "success");
-    setFeedback("success", "AC-3 solved all 81 cells.");
-    mascot.reactVictory();
+    if (meta.used_backtracking) {
+      const guesses = meta.stats?.backtrack_guesses || 0;
+      const contradictions = meta.stats?.contradictions || 0;
+      setOutcomeTag("Solved (AC-3 + BT)", "success");
+      setFeedback(
+        "success",
+        `AC-3 + Backtracking solved all 81 cells (${pluralize(
+          guesses,
+          "guess",
+          "guesses"
+        )}, ${pluralize(contradictions, "contradiction", "contradictions")}).`
+      );
+      mascot.reactVictory(true);
+    } else {
+      setOutcomeTag("Solved (AC-3)", "success");
+      setFeedback("success", "Pure AC-3 solved all 81 cells without backtracking.");
+      mascot.reactVictory(false);
+    }
+  } else if (!meta.consistent) {
+    setOutcomeTag("Inconsistent", "error");
+    setFeedback("error", "Solver detected an inconsistency: no valid solution exists.");
+    mascot.reactUnsolvable();
   } else {
     setOutcomeTag("Stalled", "warn");
-    setFeedback(
-      "warning",
-      "AC-3 reached arc consistency but stalled on remaining multi-value domains (normal for hard or sparse puzzles under pure AC-3)."
-    );
+    setFeedback("warning", "Solver stopped with unassigned cells remaining.");
     mascot.reactStalled();
   }
 }
 
-function populateTraceLog(result) {
+function populateTraceLog() {
   dom.traceLogList.innerHTML = "";
   state.traceLogButtons = [];
+  state.activeTraceLogIdx = -1;
 
-  const trace = result.trace || [];
-  const arcSteps = Math.max(0, trace.length - 1);
-  dom.traceLogCount.textContent = `${arcSteps} ${arcSteps === 1 ? "step" : "steps"}`;
+  const trace = playback.trace || [];
+  const totalSteps = Math.max(0, trace.length - 1);
+  const btGuesses = playback.meta.stats.backtrack_guesses;
+  dom.traceLogCount.textContent =
+    btGuesses > 0
+      ? `${pluralize(totalSteps, "step", "steps")} · ${btGuesses} BT`
+      : pluralize(totalSteps, "step", "steps");
 
+  const frag = document.createDocumentFragment();
   trace.forEach((step, idx) => {
+    const kind = resolveStepKind(step, idx);
+    const depth = playback.depthByStep[idx] || 0;
     const li = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "trace-log-item";
+    if (kind === "backtrack_guess") btn.classList.add("is-bt-guess");
+    else if (kind === "contradiction") btn.classList.add("is-contradiction");
+    btn.dataset.stepIdx = String(idx);
 
     const label = document.createElement("span");
-    label.textContent = idx === 0 ? "#0 Initial Domains" : `#${idx} ${formatArcActionText(step, idx)}`;
+    label.textContent = idx === 0 ? "#0 Initial Domains" : `#${idx} ${formatArcActionText(step, idx, depth)}`;
     btn.appendChild(label);
 
-    if (idx > 0 && step.assigned) {
-      const badge = document.createElement("span");
-      badge.className = "trace-log-badge";
-      badge.textContent = `=${step.board[step.xi[0]][step.xi[1]]}`;
-      btn.appendChild(badge);
+    if (idx > 0) {
+      if (kind === "backtrack_guess" && step.xi?.[0] >= 0) {
+        const badge = document.createElement("span");
+        badge.className = "trace-log-badge is-bt";
+        badge.textContent = `BT=${step.board[step.xi[0]][step.xi[1]]}`;
+        btn.appendChild(badge);
+      } else if (kind === "contradiction") {
+        const badge = document.createElement("span");
+        badge.className = "trace-log-badge is-error";
+        badge.textContent = "Ø";
+        btn.appendChild(badge);
+      } else if (step.assigned && step.xi?.[0] >= 0) {
+        const badge = document.createElement("span");
+        badge.className = "trace-log-badge";
+        badge.textContent = `=${step.board[step.xi[0]][step.xi[1]]}`;
+        btn.appendChild(badge);
+      }
     }
 
-    btn.addEventListener("click", () => {
-      playback.goToStep(idx);
-      mascot.reactManualStep(Boolean(step.assigned));
-    });
-
     li.appendChild(btn);
-    dom.traceLogList.appendChild(li);
+    frag.appendChild(li);
     state.traceLogButtons.push(btn);
   });
+  dom.traceLogList.appendChild(frag);
 }
 
 // --------------------------------------------------------------------------
@@ -354,14 +514,29 @@ async function handleGenerateRandom() {
   setFeedback("info", `Generating solvable puzzle (${fillCells} clues)...`);
   try {
     const result = await generateRandomBoard(fillCells);
+    if (!Array.isArray(result.trace) || result.trace.length === 0) {
+      throw new Error("Solver returned an empty trace.");
+    }
     const initialBoard = result.trace[0].board.map((row) => [...row]);
-    populateTraceLog(result);
     playback.load(result, initialBoard);
-    const arcCount = Math.max(0, result.trace.length - 1);
-    setFeedback(
-      "info",
-      `Puzzle generated (${fillCells} clues, ${arcCount} arc revisions). Ready to solve.`
-    );
+    populateTraceLog();
+    if (state.traceLogButtons[0]) {
+      state.traceLogButtons[0].classList.add("is-active");
+      state.activeTraceLogIdx = 0;
+    }
+
+    const ac3Count = playback.meta.stats.ac3_revisions;
+    const btGuesses = playback.meta.stats.backtrack_guesses;
+    const contradictions = playback.meta.stats.contradictions;
+    const summary = playback.meta.used_backtracking
+      ? `${pluralize(ac3Count, "AC-3 step", "AC-3 steps")}, ${pluralize(
+          btGuesses,
+          "BT guess",
+          "BT guesses"
+        )}${contradictions > 0 ? `, ${pluralize(contradictions, "contradiction", "contradictions")}` : ""}`
+      : `${pluralize(ac3Count, "AC-3 step", "AC-3 steps")}, pure AC-3`;
+
+    setFeedback("info", `Puzzle generated (${fillCells} clues · ${summary}). Ready to solve.`);
     mascot.reactGenerate();
   } catch (err) {
     setFeedback("error", err.message);
@@ -393,7 +568,12 @@ function scheduleLiveValidation(r, c, digit, filledCount) {
   const seq = state.validationSeq;
   const snapshot = state.customBoard.map((row) => [...row]);
 
-  setFeedback("info", `Cell (${r},${c}) = ${digit} is locally valid. Checking solvability...`);
+  setFeedback(
+    "info",
+    digit === 0
+      ? `Cell (${r},${c}) cleared. Checking solvability...`
+      : `Cell (${r},${c}) = ${digit} is locally valid. Checking solvability...`
+  );
 
   state.validationTimerId = window.setTimeout(async () => {
     state.validationTimerId = null;
@@ -410,7 +590,7 @@ function scheduleLiveValidation(r, c, digit, filledCount) {
         return;
       }
 
-      renderTimingMetrics(result.timings, "custom", false);
+      renderTimingMetrics(result.timings, "custom", false, false);
       dom.statAc3Time.textContent = "-";
 
       if (result.timed_out || result.solvable === null) {
@@ -444,7 +624,7 @@ function scheduleLiveValidation(r, c, digit, filledCount) {
 
       if (filledCount === 81) {
         setFeedback("success", "Board complete. All 81 cells satisfy every Sudoku constraint.");
-        mascot.reactVictory();
+        mascot.reactVictory(false);
       } else {
         setFeedback(
           "success",
@@ -475,6 +655,12 @@ function enterCustomEditMode() {
   dom.traceLogList.innerHTML = "";
   dom.traceLogCount.textContent = "0 steps";
   state.traceLogButtons = [];
+  state.activeTraceLogIdx = -1;
+  state.cachedInitialGivensRef = null;
+  state.cachedAssignedCount = -1;
+  state.cachedEmptyCount = -1;
+  state.lastRenderedTimingsRef = null;
+  state.lastRenderedHybrid = null;
 
   dom.stepCounter.textContent = "Edit Mode";
   dom.arcActionText.textContent = "Select a cell and enter 1-9";
@@ -542,6 +728,9 @@ async function handleLoadRandomCustomBoard() {
 
   try {
     const result = await generateRandomBoard(fillCells);
+    if (!Array.isArray(result.trace) || result.trace.length === 0) {
+      throw new Error("Solver returned an empty trace.");
+    }
     state.customBoard = result.trace[0].board.map((row) => [...row]);
     enterCustomEditMode();
     setFeedback(
@@ -568,7 +757,7 @@ async function handleSolveCustom() {
 
   cancelPendingLiveValidation();
   setBusy(true);
-  setFeedback("info", "Validating board with backtracking and running AC-3...");
+  setFeedback("info", "Validating board and running AC-3 (+ Backtracking if needed)...");
 
   try {
     const result = await solveCustomBoard(state.customBoard);
@@ -589,7 +778,8 @@ async function handleSolveCustom() {
 
       board.renderEditableBoard(state.customBoard, state.selectedCell, state.customConflictSet);
       board.triggerInvalidShake();
-      renderTimingMetrics(result.timings, "custom", false);
+      renderTimingMetrics(result.timings, "custom", false, false);
+      setSolverMethodBadge(null);
       setOutcomeTag("Unsolvable", "error");
       setFeedback(
         "error",
@@ -606,11 +796,16 @@ async function handleSolveCustom() {
     dom.editBoardBtn.classList.remove("is-hidden");
 
     const lockedGivens = state.customBoard.map((row) => [...row]);
-    populateTraceLog(result);
     playback.load(result, lockedGivens);
+    populateTraceLog();
+    if (state.traceLogButtons[0]) {
+      state.traceLogButtons[0].classList.add("is-active");
+      state.activeTraceLogIdx = 0;
+    }
+    const methodLabel = playback.meta.used_backtracking ? "AC-3 + Backtracking" : "pure AC-3";
     setFeedback(
       "info",
-      `Backtracking confirmed solvability (${formatMs(result.timings?.validation_ms)}). Running AC-3.`
+      `Solvability confirmed (${formatMs(result.timings?.validation_ms)}). Running ${methodLabel}.`
     );
     playback.play();
   } catch (err) {
@@ -653,6 +848,12 @@ function switchMode(newMode) {
   }
 }
 
+function triggerManualStepMascot(step, stepIdx) {
+  if (!step || stepIdx >= playback.totalSteps) return;
+  const kind = resolveStepKind(step, stepIdx);
+  mascot.reactManualStep(Boolean(step.assigned), kind);
+}
+
 function bindEvents() {
   dom.mode1Btn.addEventListener("click", () => switchMode("random"));
   dom.mode2Btn.addEventListener("click", () => switchMode("custom"));
@@ -693,7 +894,7 @@ function bindEvents() {
     enterCustomEditMode();
     setFeedback(
       "info",
-      "Sample board loaded. Press Solve to inspect AC-3 domain reductions."
+      "Sample board loaded. Press Solve to watch AC-3 with Backtracking fallback."
     );
     mascot.reactGenerate();
   });
@@ -719,13 +920,14 @@ function bindEvents() {
 
   dom.playPauseBtn.addEventListener("click", () => playback.togglePlay());
   dom.nextStepBtn.addEventListener("click", () => {
-    const nextStep = playback.trace[playback.stepIdx + 1];
+    const nextIdx = playback.stepIdx + 1;
+    const nextStep = playback.trace[nextIdx];
     playback.stepForward();
-    if (nextStep) mascot.reactManualStep(Boolean(nextStep.assigned));
+    triggerManualStepMascot(nextStep, nextIdx);
   });
   dom.prevStepBtn.addEventListener("click", () => {
     playback.stepBackward();
-    mascot.reactManualStep(false);
+    mascot.reactManualStep(false, "ac3");
   });
   dom.resetBtn.addEventListener("click", () => {
     playback.reset();
@@ -759,6 +961,15 @@ function bindEvents() {
       dom.traceLogToggle.setAttribute("aria-expanded", String(nextOpen));
     });
   }
+
+  dom.traceLogList.addEventListener("click", (e) => {
+    const btn = e.target.closest(".trace-log-item");
+    if (!btn || !dom.traceLogList.contains(btn)) return;
+    const idx = Number(btn.dataset.stepIdx);
+    if (!Number.isFinite(idx)) return;
+    playback.goToStep(idx);
+    triggerManualStepMascot(playback.trace[idx], idx);
+  });
 
   window.addEventListener("keydown", (e) => {
     const activeTag = document.activeElement?.tagName;
@@ -807,9 +1018,10 @@ function bindEvents() {
         playback.togglePlay();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        const nextStep = playback.trace[playback.stepIdx + 1];
+        const nextIdx = playback.stepIdx + 1;
+        const nextStep = playback.trace[nextIdx];
         playback.stepForward();
-        if (nextStep) mascot.reactManualStep(Boolean(nextStep.assigned));
+        triggerManualStepMascot(nextStep, nextIdx);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         playback.stepBackward();

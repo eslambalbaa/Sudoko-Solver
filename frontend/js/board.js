@@ -1,7 +1,9 @@
 /**
- * Renders the 9x9 Sudoku AC-3 board, mini 3x3 candidate domain grids,
- * Mode 2 interactive editing state, and the SVG directed arc arrow (Xj -> Xi).
+ * Renders the 9x9 Sudoku AC-3 + Backtracking board, mini 3x3 candidate domain grids,
+ * Mode 2 interactive editing state, and the SVG directed arc arrow (Xi -> Xj).
  */
+
+import { resolveStepKind } from "./playback.js";
 
 export class SudokuBoard {
   /**
@@ -28,6 +30,8 @@ export class SudokuBoard {
     /** @type {Array<Array<object>>} */
     this.cells = [];
     this.onCellSelect = null;
+    this.isEditableMode = null;
+    this.hasVisibleArc = null;
 
     this.#buildCoordinateHeaders();
     this.#buildGridCells();
@@ -37,21 +41,26 @@ export class SudokuBoard {
   #buildCoordinateHeaders() {
     this.colCoordsEl.innerHTML = "";
     this.rowCoordsEl.innerHTML = "";
+    const colFrag = document.createDocumentFragment();
+    const rowFrag = document.createDocumentFragment();
     for (let i = 0; i < 9; i += 1) {
       const colSpan = document.createElement("span");
       colSpan.textContent = String(i);
-      this.colCoordsEl.appendChild(colSpan);
+      colFrag.appendChild(colSpan);
 
       const rowSpan = document.createElement("span");
       rowSpan.textContent = String(i);
-      this.rowCoordsEl.appendChild(rowSpan);
+      rowFrag.appendChild(rowSpan);
     }
+    this.colCoordsEl.appendChild(colFrag);
+    this.rowCoordsEl.appendChild(rowFrag);
   }
 
   /** Create 81 reusable cell DOM nodes once so high-speed playback stays smooth. */
   #buildGridCells() {
     this.gridEl.innerHTML = "";
     this.cells = Array.from({ length: 9 }, () => Array(9).fill(null));
+    const gridFrag = document.createDocumentFragment();
 
     for (let r = 0; r < 9; r += 1) {
       for (let c = 0; c < 9; c += 1) {
@@ -90,7 +99,7 @@ export class SudokuBoard {
           }
         });
 
-        this.gridEl.appendChild(cellEl);
+        gridFrag.appendChild(cellEl);
         this.cells[r][c] = {
           cellEl,
           digitEl,
@@ -98,102 +107,189 @@ export class SudokuBoard {
           candSpans,
           roleTagEl,
           removedTagEl,
+          cache: {
+            className: "cell",
+            isDigit: false,
+            digitText: "",
+            candVisible: false,
+            domMask: -1,
+            removedCand: -1,
+            roleText: "",
+            removedTagText: "",
+            justAssigned: false,
+            retriggerRaf: 0,
+          },
         };
       }
+    }
+    this.gridEl.appendChild(gridFrag);
+  }
+
+  #setEditableClass(editable) {
+    if (this.isEditableMode !== editable) {
+      this.isEditableMode = editable;
+      this.gridEl.classList.toggle("is-editable", editable);
     }
   }
 
   /**
-   * Render a single AC-3 trace snapshot onto the 9x9 board.
+   * Render a single solver trace snapshot onto the 9x9 board using per-cell
+   * dirty checking so unchanged cells incur zero DOM mutations.
    * @param {object} step - Entry from backend trace[i]
    * @param {number[][]} initialGivens - Locked starting board (0 for empty)
    * @param {number} stepIdx - Index within trace
    * @param {object} [options]
    * @param {boolean} [options.highlightStalled] - Highlight unsettled cells on stalled end state
-   * @param {Set<string>} [options.conflictSet] - Optional red conflict coordinates ("r,c")
+   * @param {Set<string> | null} [options.activeGuesses] - Currently active backtracking guess coordinates ("r,c")
+   * @param {Set<string> | null} [options.conflictSet] - Optional red conflict coordinates ("r,c")
    */
   renderTraceStep(step, initialGivens, stepIdx, options = {}) {
-    const { highlightStalled = false, conflictSet = null } = options;
-    this.gridEl.classList.remove("is-editable");
+    const { highlightStalled = false, activeGuesses = null, conflictSet = null } = options;
+    this.#setEditableClass(false);
 
-    const hasArc =
-      stepIdx > 0 &&
-      Array.isArray(step.xi) &&
-      step.xi[0] >= 0 &&
-      Array.isArray(step.xj) &&
-      step.xj[0] >= 0;
+    const stepKind = resolveStepKind(step, stepIdx);
+    const hasXi = stepIdx > 0 && Array.isArray(step.xi) && step.xi[0] >= 0;
+    const hasArc = hasXi && Array.isArray(step.xj) && step.xj[0] >= 0;
 
-    const xiR = hasArc ? step.xi[0] : -1;
-    const xiC = hasArc ? step.xi[1] : -1;
+    const xiR = hasXi ? step.xi[0] : -1;
+    const xiC = hasXi ? step.xi[1] : -1;
     const xjR = hasArc ? step.xj[0] : -1;
     const xjC = hasArc ? step.xj[1] : -1;
     const removed = Number(step.removed || 0);
+    const stepAssigned = Boolean(step.assigned);
+
+    const isBacktrackGuessStep = stepKind === "backtrack_guess";
+    const isContradictionStep = stepKind === "contradiction";
 
     for (let r = 0; r < 9; r += 1) {
       for (let c = 0; c < 9; c += 1) {
         const ref = this.cells[r][c];
+        const cache = ref.cache;
         const givenVal = initialGivens?.[r]?.[c] ?? 0;
         const boardVal = step.board?.[r]?.[c] ?? 0;
         const domain = step.domains?.[r]?.[c] ?? [];
 
-        const isXi = hasArc && r === xiR && c === xiC;
+        const isXi = hasXi && r === xiR && c === xiC;
         const isXj = hasArc && r === xjR && c === xjC;
         const isGiven = givenVal !== 0;
-        const isAssigned = !isGiven && boardVal !== 0;
-        const isJustAssigned = isXi && Boolean(step.assigned) && isAssigned;
+        const isWipedOut = isXi && isContradictionStep;
+        const isAssigned = !isGiven && !isWipedOut && boardVal !== 0;
+        const isBtAssigned = isAssigned && Boolean(activeGuesses?.has(`${r},${c}`));
+        const isJustAssigned = isXi && stepAssigned && isAssigned;
 
-        // Reset semantic classes cleanly
-        ref.cellEl.className = "cell";
-        if (isGiven) ref.cellEl.classList.add("cell-given");
-        if (isAssigned) ref.cellEl.classList.add("cell-assigned");
-        if (isJustAssigned) {
-          // Force animation restart when stepping back/forward onto an assignment frame
-          void ref.cellEl.offsetWidth;
-          ref.cellEl.classList.add("cell-just-assigned");
+        let nextClass = "cell";
+        if (isGiven) nextClass += " cell-given";
+        if (isAssigned) nextClass += isBtAssigned ? " cell-bt-assigned" : " cell-assigned";
+        if (isJustAssigned) nextClass += " cell-just-assigned";
+
+        if (isXi) {
+          if (isBacktrackGuessStep) {
+            nextClass += " cell-bt-guess";
+          } else if (isContradictionStep) {
+            nextClass += " cell-conflict";
+          } else {
+            nextClass += " cell-xi";
+          }
         }
-        if (isXi) ref.cellEl.classList.add("cell-xi");
-        if (isXj) ref.cellEl.classList.add("cell-xj");
+        if (isXj) nextClass += " cell-xj";
         if (highlightStalled && !isGiven && !isAssigned) {
-          ref.cellEl.classList.add("cell-stalled");
+          nextClass += " cell-stalled";
         }
-        if (conflictSet && conflictSet.has(`${r},${c}`)) {
-          ref.cellEl.classList.add("cell-conflict");
+        if (conflictSet && conflictSet.has(`${r},${c}`) && !nextClass.includes("cell-conflict")) {
+          nextClass += " cell-conflict";
         }
 
-        // Solid digit vs mini 3x3 candidate domain grid
-        if (isGiven || isAssigned) {
-          ref.digitEl.textContent = String(isGiven ? givenVal : boardVal);
-          ref.digitEl.classList.remove("is-hidden");
-          ref.candGridEl.classList.add("is-hidden");
+        if (isJustAssigned && cache.justAssigned) {
+          if (cache.retriggerRaf) window.cancelAnimationFrame(cache.retriggerRaf);
+          ref.cellEl.className = nextClass.replace(" cell-just-assigned", "");
+          cache.className = ref.cellEl.className;
+          cache.retriggerRaf = window.requestAnimationFrame(() => {
+            cache.retriggerRaf = 0;
+            ref.cellEl.classList.add("cell-just-assigned");
+            cache.className = ref.cellEl.className;
+          });
+        } else if (cache.className !== nextClass) {
+          if (cache.retriggerRaf) {
+            window.cancelAnimationFrame(cache.retriggerRaf);
+            cache.retriggerRaf = 0;
+          }
+          ref.cellEl.className = nextClass;
+          cache.className = nextClass;
+        }
+        cache.justAssigned = isJustAssigned;
+
+        const showDigit = (isGiven || isAssigned) && !isWipedOut;
+        if (showDigit) {
+          const digitStr = String(isGiven ? givenVal : boardVal);
+          if (!cache.isDigit) {
+            ref.digitEl.classList.remove("is-hidden");
+            cache.isDigit = true;
+          }
+          if (cache.digitText !== digitStr) {
+            ref.digitEl.textContent = digitStr;
+            cache.digitText = digitStr;
+          }
+          if (cache.candVisible) {
+            ref.candGridEl.classList.add("is-hidden");
+            cache.candVisible = false;
+          }
         } else {
-          ref.digitEl.classList.add("is-hidden");
-          ref.candGridEl.classList.remove("is-hidden");
-          const domSet = new Set(domain);
-          for (let d = 1; d <= 9; d += 1) {
-            const span = ref.candSpans[d - 1];
-            const isRemovedHere = isXi && removed === d;
-            span.classList.toggle("candidate-removed", isRemovedHere);
-            span.classList.toggle("is-absent", !domSet.has(d) && !isRemovedHere);
+          if (cache.isDigit) {
+            ref.digitEl.classList.add("is-hidden");
+            cache.isDigit = false;
+          }
+          if (!cache.candVisible) {
+            ref.candGridEl.classList.remove("is-hidden");
+            cache.candVisible = true;
+          }
+
+          let domMask = 0;
+          for (let k = 0; k < domain.length; k += 1) {
+            const d = domain[k];
+            if (d >= 1 && d <= 9) domMask |= 1 << d;
+          }
+          const removedCand = isXi && removed >= 1 && removed <= 9 ? removed : 0;
+
+          if (cache.domMask !== domMask || cache.removedCand !== removedCand) {
+            for (let d = 1; d <= 9; d += 1) {
+              const span = ref.candSpans[d - 1];
+              const isRemovedHere = removedCand === d;
+              const inDom = (domMask & (1 << d)) !== 0;
+              span.classList.toggle("candidate-removed", isRemovedHere);
+              span.classList.toggle("is-absent", !inDom && !isRemovedHere);
+            }
+            cache.domMask = domMask;
+            cache.removedCand = removedCand;
           }
         }
 
-        // Role tags (Xi, Xj) and explicit -V pill on target Xi
+        let roleText = "";
         if (isXi) {
-          ref.roleTagEl.textContent = "Xi";
-          ref.roleTagEl.classList.remove("is-hidden");
-          if (removed > 0) {
-            ref.removedTagEl.textContent = `-${removed}`;
+          if (isBacktrackGuessStep) roleText = "BT";
+          else if (isContradictionStep) roleText = "Ø";
+          else roleText = "Xi";
+        } else if (isXj) {
+          roleText = "Xj";
+        }
+        if (cache.roleText !== roleText) {
+          if (roleText) {
+            ref.roleTagEl.textContent = roleText;
+            ref.roleTagEl.classList.remove("is-hidden");
+          } else {
+            ref.roleTagEl.classList.add("is-hidden");
+          }
+          cache.roleText = roleText;
+        }
+
+        const removedTagText = isXi && removed > 0 ? `-${removed}` : "";
+        if (cache.removedTagText !== removedTagText) {
+          if (removedTagText) {
+            ref.removedTagEl.textContent = removedTagText;
             ref.removedTagEl.classList.remove("is-hidden");
           } else {
             ref.removedTagEl.classList.add("is-hidden");
           }
-        } else if (isXj) {
-          ref.roleTagEl.textContent = "Xj";
-          ref.roleTagEl.classList.remove("is-hidden");
-          ref.removedTagEl.classList.add("is-hidden");
-        } else {
-          ref.roleTagEl.classList.add("is-hidden");
-          ref.removedTagEl.classList.add("is-hidden");
+          cache.removedTagText = removedTagText;
         }
       }
     }
@@ -212,7 +308,7 @@ export class SudokuBoard {
    * @param {Set<string>} conflictSet
    */
   renderEditableBoard(board, selectedCell, conflictSet) {
-    this.gridEl.classList.add("is-editable");
+    this.#setEditableClass(true);
     this.clearArcArrow();
 
     const selR = selectedCell ? selectedCell.r : -1;
@@ -223,6 +319,7 @@ export class SudokuBoard {
     for (let r = 0; r < 9; r += 1) {
       for (let c = 0; c < 9; c += 1) {
         const ref = this.cells[r][c];
+        const cache = ref.cache;
         const val = board[r][c];
         const isSelected = r === selR && c === selC;
         const isPeer =
@@ -233,22 +330,57 @@ export class SudokuBoard {
             (Math.floor(r / 3) === selBoxR && Math.floor(c / 3) === selBoxC));
         const isConflict = conflictSet.has(`${r},${c}`);
 
-        ref.cellEl.className = "cell";
-        if (val !== 0) ref.cellEl.classList.add("cell-given");
-        if (isPeer) ref.cellEl.classList.add("cell-peer");
-        if (isSelected) ref.cellEl.classList.add("cell-selected");
-        if (isConflict) ref.cellEl.classList.add("cell-conflict");
+        let nextClass = "cell";
+        if (val !== 0) nextClass += " cell-given";
+        if (isPeer) nextClass += " cell-peer";
+        if (isSelected) nextClass += " cell-selected";
+        if (isConflict) nextClass += " cell-conflict";
 
-        ref.candGridEl.classList.add("is-hidden");
-        ref.roleTagEl.classList.add("is-hidden");
-        ref.removedTagEl.classList.add("is-hidden");
+        if (cache.retriggerRaf) {
+          window.cancelAnimationFrame(cache.retriggerRaf);
+          cache.retriggerRaf = 0;
+        }
+        if (cache.className !== nextClass) {
+          ref.cellEl.className = nextClass;
+          cache.className = nextClass;
+        }
+        cache.justAssigned = false;
+
+        if (cache.candVisible) {
+          ref.candGridEl.classList.add("is-hidden");
+          cache.candVisible = false;
+        }
+        cache.domMask = -1;
+        cache.removedCand = -1;
+
+        if (cache.roleText) {
+          ref.roleTagEl.classList.add("is-hidden");
+          cache.roleText = "";
+        }
+        if (cache.removedTagText) {
+          ref.removedTagEl.classList.add("is-hidden");
+          cache.removedTagText = "";
+        }
 
         if (val !== 0) {
-          ref.digitEl.textContent = String(val);
-          ref.digitEl.classList.remove("is-hidden");
+          const digitStr = String(val);
+          if (cache.digitText !== digitStr) {
+            ref.digitEl.textContent = digitStr;
+            cache.digitText = digitStr;
+          }
+          if (!cache.isDigit) {
+            ref.digitEl.classList.remove("is-hidden");
+            cache.isDigit = true;
+          }
         } else {
-          ref.digitEl.textContent = "";
-          ref.digitEl.classList.add("is-hidden");
+          if (cache.digitText !== "") {
+            ref.digitEl.textContent = "";
+            cache.digitText = "";
+          }
+          if (cache.isDigit) {
+            ref.digitEl.classList.add("is-hidden");
+            cache.isDigit = false;
+          }
         }
       }
     }
@@ -259,8 +391,9 @@ export class SudokuBoard {
    */
   triggerInvalidShake() {
     this.frameEl.classList.remove("board-shake");
-    void this.frameEl.offsetWidth;
-    this.frameEl.classList.add("board-shake");
+    window.requestAnimationFrame(() => {
+      this.frameEl.classList.add("board-shake");
+    });
   }
 
   /**
@@ -279,7 +412,6 @@ export class SudokuBoard {
     const ux = dx / dist;
     const uy = dy / dist;
 
-    // Trim origin slightly outside Xi's center so candidate digits stay readable
     const trimStart = Math.min(20, dist * 0.22);
     const trimEnd = Math.min(26, dist * 0.28);
     const sx = startX + ux * trimStart;
@@ -287,7 +419,6 @@ export class SudokuBoard {
     const tx = endX - ux * trimEnd;
     const ty = endY - uy * trimEnd;
 
-    // Slight perpendicular bend so row/column arcs stay clear across intermediate cells
     const bend = Math.min(48, Math.max(18, dist * 0.14));
     const cx = (sx + tx) / 2 - uy * bend;
     const cy = (sy + ty) / 2 + ux * bend;
@@ -297,10 +428,18 @@ export class SudokuBoard {
     this.arcArrowPathEl.setAttribute("d", pathData);
     this.arcSourceDotEl.setAttribute("cx", sx.toFixed(1));
     this.arcSourceDotEl.setAttribute("cy", sy.toFixed(1));
+
+    if (this.hasVisibleArc !== true) {
+      this.hasVisibleArc = true;
+      this.arcOverlayEl.classList.remove("is-idle");
+    }
   }
 
-  /** Hide the SVG arc arrow overlay. */
+  /** Hide the SVG arc arrow overlay and pause its dash animation. */
   clearArcArrow() {
+    if (this.hasVisibleArc === false) return;
+    this.hasVisibleArc = false;
+    this.arcOverlayEl.classList.add("is-idle");
     this.arcArrowShadowEl.setAttribute("d", "");
     this.arcArrowPathEl.setAttribute("d", "");
     this.arcSourceDotEl.setAttribute("cx", "-50");
