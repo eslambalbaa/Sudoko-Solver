@@ -138,11 +138,20 @@ export class SpongeBobMascot {
     }
   }
 
-  reactManualStep(assigned) {
+  reactManualStep(assigned, kind = "ac3") {
     this.activeState = "oneshot";
-    const clip = assigned ? this.#pickFromPool("JUMP") : this.#pickFromPool("THROW");
-    if (assigned) {
-      this.say(this.#pickLine("assigned"));
+    let clip;
+    if (kind === "contradiction") {
+      clip = this.#pickFromPool("HIT");
+      this.say(this.#pickLine("contradiction"));
+    } else if (kind === "backtrack_guess") {
+      clip = this.#pickFromPool("JUMP");
+      this.say(this.#pickLine("backtrackGuess"));
+    } else {
+      clip = assigned ? this.#pickFromPool("JUMP") : this.#pickFromPool("THROW");
+      if (assigned) {
+        this.say(this.#pickLine("assigned"));
+      }
     }
     this.#playClip(clip, {
       loop: THREE.LoopOnce,
@@ -152,8 +161,8 @@ export class SpongeBobMascot {
     });
   }
 
-  reactVictory() {
-    this.say(this.#pickLine("victory"));
+  reactVictory(usedBacktracking = false) {
+    this.say(this.#pickLine(usedBacktracking ? "victoryHybrid" : "victory"));
     this.activeState = "victory";
     this.#playClip("Victory", { loop: THREE.LoopRepeat, fade: 0.25 });
   }

@@ -50,6 +50,8 @@
     --coral-soft: #fff0ec;
     --cyan-soft: #e6f9ff;
     --amber-soft: #fff8dc;
+    --bt-violet: #7c3aed;
+    --bt-soft: #f3e8ff;
     --danger-red: #dc2626;
     --danger-soft: #fef2f2;
 
@@ -507,13 +509,25 @@ body {
 .cell.cell-given .cell-digit { font-weight: 700; }
 .cell.cell-assigned { background: var(--kelp-soft); color: var(--kelp-emerald); }
 .cell.cell-assigned .cell-digit { font-weight: 700; }
+.cell.cell-bt-assigned { background: var(--bt-soft); color: var(--bt-violet); }
+.cell.cell-bt-assigned .cell-digit { font-weight: 700; }
 
 .cell.cell-just-assigned {
     animation: popAssign 0.34s cubic-bezier(0.2, 1.4, 0.4, 1);
 }
 
+.cell.cell-bt-guess.cell-just-assigned {
+    animation: popGuess 0.36s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
 @keyframes popAssign {
     0% { transform: scale(0.72); background: #bbf7d0; }
+    65% { transform: scale(1.08); }
+    100% { transform: scale(1); }
+}
+
+@keyframes popGuess {
+    0% { transform: scale(0.72); background: #ddd6fe; }
     65% { transform: scale(1.08); }
     100% { transform: scale(1); }
 }
@@ -531,7 +545,7 @@ body {
     z-index: 3;
 }
 
-/* Active Arc Highlighting */
+/* Active Arc & Backtracking Highlighting */
 .cell.cell-xj {
     background: var(--cyan-soft);
     box-shadow: inset 0 0 0 2.5px #0284c7;
@@ -541,6 +555,13 @@ body {
 .cell.cell-xi {
     background: var(--coral-soft);
     box-shadow: inset 0 0 0 2.5px var(--coral-bright);
+    z-index: 4;
+}
+
+.cell.cell-bt-guess {
+    background: var(--bt-soft);
+    color: var(--bt-violet);
+    box-shadow: inset 0 0 0 2.5px var(--bt-violet);
     z-index: 4;
 }
 
@@ -567,6 +588,8 @@ body {
 
 .cell.cell-xi .cell-role-tag { background: var(--coral-bright); }
 .cell.cell-xj .cell-role-tag { background: #0284c7; }
+.cell.cell-bt-guess .cell-role-tag { background: var(--bt-violet); }
+.cell.cell-conflict .cell-role-tag { background: var(--danger-red); }
 
 .removed-pill-tag {
     position: absolute;
@@ -735,6 +758,12 @@ body {
     color: #065f46;
 }
 
+.outcome-tag[data-tone="bt"] {
+    background: var(--bt-soft);
+    border-color: #c4b5fd;
+    color: #5b21b6;
+}
+
 .outcome-tag[data-tone="warn"] {
     background: #fef3c7;
     border-color: #fcd34d;
@@ -783,11 +812,42 @@ body {
     background: var(--band-bg);
 }
 
+.panel-header-split {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
 .panel-title {
     margin: 0;
     font-family: var(--font-display);
     font-size: 0.94rem;
     line-height: 1.2;
+}
+
+.method-pill {
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: var(--radius-tag);
+    border: 1px solid var(--line-hairline);
+    background: #e2e8f0;
+    color: var(--anchor-navy);
+    white-space: nowrap;
+}
+
+.method-pill[data-mode="ac3"] {
+    background: var(--kelp-soft);
+    border-color: #6ee7b7;
+    color: #065f46;
+}
+
+.method-pill[data-mode="hybrid"] {
+    background: var(--bt-soft);
+    border-color: #c4b5fd;
+    color: #5b21b6;
 }
 
 /* Mascot Panel */
@@ -909,7 +969,7 @@ body {
     color: var(--anchor-navy);
 }
 
-/* Diagnostics & Arc History Panel */
+/* Diagnostics & Solver Trace Panel */
 .inspector-panel {
     overflow: hidden;
     display: flex;
@@ -980,12 +1040,13 @@ body {
 
 .swatch-given { background: var(--sand-warm); }
 .swatch-assigned { background: var(--kelp-soft); border-color: var(--kelp-emerald); }
+.swatch-bt { background: var(--bt-soft); border-color: var(--bt-violet); }
 .swatch-xi { background: var(--coral-soft); border-color: var(--coral-bright); }
 .swatch-xj { background: var(--cyan-soft); border-color: #0284c7; }
 .swatch-removed { background: var(--danger-red); border-color: #991b1b; }
 .swatch-conflict { background: #fecaca; border-color: var(--danger-red); }
 
-/* Flex-Safe Collapsible Arc History */
+/* Flex-Safe Collapsible Solver Trace */
 .trace-disclosure {
     border-top: 1px solid var(--line-hairline);
     background: #ffffff;
@@ -1060,6 +1121,7 @@ body {
     gap: 8px;
     width: 100%;
     border: 0;
+    border-left: 3px solid transparent;
     background: transparent;
     padding: 4px 8px;
     border-radius: var(--radius-tag);
@@ -1071,6 +1133,8 @@ body {
 }
 
 .trace-log-item:hover { background: #f0f9ff; }
+.trace-log-item.is-bt-guess { border-left-color: var(--bt-violet); background: #faf5ff; }
+.trace-log-item.is-contradiction { border-left-color: var(--danger-red); background: #fef2f2; }
 .trace-log-item.is-active { background: #fef3c7; font-weight: 700; }
 
 .trace-log-badge {
@@ -1079,6 +1143,17 @@ body {
     background: var(--kelp-soft);
     color: #065f46;
     font-weight: 700;
+    flex-shrink: 0;
+}
+
+.trace-log-badge.is-bt {
+    background: var(--bt-soft);
+    color: #5b21b6;
+}
+
+.trace-log-badge.is-error {
+    background: var(--danger-soft);
+    color: #991b1b;
 }
 
 .is-hidden {
@@ -1159,7 +1234,7 @@ body {
         max-height: none;
     }
 
-    /* When Arc History is collapsed, let SpongeBob viewport expand so both columns stay flush */
+    /* When Solver Trace is collapsed, let SpongeBob viewport expand so both columns stay flush */
     .side-column:has(.trace-disclosure:not(.is-open)) .mascot-panel {
         flex: 1 1 auto;
         min-height: 0;

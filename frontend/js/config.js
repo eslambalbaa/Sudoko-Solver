@@ -1,6 +1,6 @@
 /**
  * Central configuration constants, SpongeBob animation pools,
- * and Lab 2-B sample puzzles for the Sudoku AC-3 GUI.
+ * and Lab 2-B sample puzzles for the Sudoku AC-3 + Backtracking GUI.
  */
 
 export const MODEL_URL = "assets/models/spongebob.glb";
@@ -12,8 +12,8 @@ export const MAX_SPEED_MS = 1000;
 
 /**
  * Exact 9x9 example puzzle from Assignment 2 - Part B (Lab 2-B.pdf, page 1).
- * Solvable via backtracking, while pure AC-3 reaches arc consistency and stalls
- * with remaining multi-value domains (ideal for testing Mode 2 stall handling).
+ * Pure AC-3 reaches arc consistency with remaining multi-value cells, then
+ * Backtracking + AC-3 completes all 81 cells.
  */
 export const LAB_SAMPLE_BOARD = [
   [7, 9, 0, 0, 1, 3, 6, 0, 0],
@@ -62,7 +62,7 @@ export const SPONGEBOB_ANIMS = {
 export const MASCOT_LINES = {
   ready: [
     "Ready when you are.",
-    "Select Solve or step through the constraint arcs.",
+    "Select Solve or step through AC-3 and Backtracking.",
   ],
   generated: [
     "New puzzle generated. Ready to revise arcs.",
@@ -76,13 +76,25 @@ export const MASCOT_LINES = {
     "Domain reduced to a singleton.",
     "One candidate left; cell assigned.",
   ],
+  backtrackGuess: [
+    "AC-3 stalled — branching with a Backtracking guess!",
+    "No singletons left; picking a candidate to branch.",
+  ],
+  contradiction: [
+    "Barnacles! Domain wiped out — dead end reached.",
+    "Contradiction detected! Backtracking.",
+  ],
   victory: [
-    "Order up: all 81 cells assigned.",
-    "AC-3 resolved every domain to a singleton.",
+    "Order up: pure AC-3 solved all 81 cells!",
+    "AC-3 resolved every domain to a singleton without backtracking.",
+  ],
+  victoryHybrid: [
+    "Order up: AC-3 + Backtracking solved all 81 cells!",
+    "Arc consistency and backtracking finished the whole grid!",
   ],
   stalled: [
     "Arc consistency reached, though multi-value domains remain.",
-    "Pure AC-3 stalled here; backtracking search is required to finish.",
+    "Solver stopped before all cells were assigned.",
   ],
   conflict: [
     "Barnacles. That digit conflicts with a neighbor.",

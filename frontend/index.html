@@ -33,8 +33,8 @@
                 </svg>
                 <div>
                     <h1 class="brand-title">Bikini Bottom Sudoku</h1>
-                    <p class="brand-subtitle">CSP Sudoku Solver</p>
-AC-3+ Backtracking CSP                </div>
+                    <p class="brand-subtitle">AC-3 + Backtracking CSP Solver</p>
+                </div>
             </div>
 
             <nav class="mode-tabs" role="tablist" aria-label="Game Modes">
@@ -182,10 +182,10 @@ AC-3+ Backtracking CSP                </div>
                     </div>
                 </section>
 
-                <!-- Diagnostics & Arc History Panel -->
-SolverTrace                <section class="panel inspector-panel" aria-label="CSP Diagnostics">
-                    <div class="panel-header">
- panel-header-split                        <h2 class="panel-title">CSP Diagnostics</h2>
+                <!-- Diagnostics & Solver Trace Panel -->
+                <section class="panel inspector-panel" aria-label="CSP Diagnostics">
+                    <div class="panel-header panel-header-split">
+                        <h2 class="panel-title">CSP Diagnostics</h2>
                         <span id="solverMethodBadge" class="method-pill is-hidden">Pure AC-3</span>
                     </div>
 
@@ -195,7 +195,7 @@ SolverTrace                <section class="panel inspector-panel" aria-label="CS
                             <span id="statGivens" class="metric-value">0</span>
                         </div>
                         <div class="metric-cell">
-                            <span class="metric-label">AC-3 Assigned</span>
+                            <span class="metric-label">Assigned</span>
                             <span id="statAssigned" class="metric-value">0</span>
                         </div>
                         <div class="metric-cell">
@@ -207,8 +207,8 @@ SolverTrace                <section class="panel inspector-panel" aria-label="CS
                             <span id="statPrimaryTime" class="metric-value">-</span>
                         </div>
                         <div class="metric-cell">
-                            <span class="metric-label">AC-3 Solve</span>
-id="metricSolveLabel"                             <span id="statAc3Time" class="metric-value">-</span>
+                            <span id="metricSolveLabel" class="metric-label">AC-3 Solve</span>
+                            <span id="statAc3Time" class="metric-value">-</span>
                         </div>
                         <div class="metric-cell">
                             <span class="metric-label">Total Request</span>
@@ -218,21 +218,21 @@ id="metricSolveLabel"                             <span id="statAc3Time" class="
 
                     <div class="legend-row">
                         <span class="legend-item"><i class="swatch swatch-given"></i>Given</span>
-                        <span class="legend-item"><i class="swatch swatch-assigned"></i>Assigned</span>
-                        <span class="legend-item"><i class="swatch swatch-xi"></i>Xi (Revised)</span>
-                        <span class="legend-item"><i class="swatch swatch-xj"></i>Xj (Neighbor)</span>
-AC-3</span>
-                        <span class="legend-item"><i class="swatch swatch-bt"></i>BT Guess                        <span class="legend-item"><i class="swatch swatch-removed"></i>Removed</span>
+                        <span class="legend-item"><i class="swatch swatch-assigned"></i>AC-3</span>
+                        <span class="legend-item"><i class="swatch swatch-bt"></i>BT Guess</span>
+                        <span class="legend-item"><i class="swatch swatch-xi"></i>Xi</span>
+                        <span class="legend-item"><i class="swatch swatch-xj"></i>Xj</span>
+                        <span class="legend-item"><i class="swatch swatch-removed"></i>Removed</span>
                         <span class="legend-item"><i class="swatch swatch-conflict"></i>Conflict</span>
                     </div>
 
                     <div id="traceLogDisclosure" class="trace-disclosure is-open">
                         <button id="traceLogToggle" class="trace-summary" type="button" aria-expanded="true" aria-controls="traceLogList">
-                            <span>Arc History</span>
-SolverTrace                            <span id="traceLogCount" class="trace-count">0 steps</span>
+                            <span>Solver Trace</span>
+                            <span id="traceLogCount" class="trace-count">0 steps</span>
                         </button>
-                        <ul id="traceLogList" class="arc-log" aria-label="Arc Reduction Log"></ul>
-SolverTrace                    </div>
+                        <ul id="traceLogList" class="arc-log" aria-label="Solver Trace Log"></ul>
+                    </div>
                 </section>
             </aside>
         </main>
