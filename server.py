@@ -1,4 +1,4 @@
-import argparse
+﻿import argparse
 import json
 import logging
 import mimetypes
@@ -17,7 +17,7 @@ FRONTEND_DIR = ROOT_DIR / "frontend"
 BACKEND_DIR = ROOT_DIR / "backend"
 IS_WINDOWS = os.name == "nt" or platform.system() == "Windows"
 BINARY_PATH = BACKEND_DIR / ("sudoku_solver.exe" if IS_WINDOWS else "sudoku_solver")
-SOLVER_TIMEOUT_SECONDS = 25.0
+SOLVER_TIMEOUT_SECONDS = 180.0
 
 EXTRA_MIME_TYPES = {
     ".glb": "model/gltf-binary",
@@ -216,7 +216,7 @@ def create_app() -> Flask:
         try:
             board = validate_board(body.get("board"))
             rows_str = "\n".join(" ".join(str(cell) for cell in row) for row in board)
-            result = run_solver(f"1\n{rows_str}\n", timeout=5.0)
+            result = run_solver(f"1\n{rows_str}\n", timeout=120.0)
             return jsonify(
                 {
                     "solvable": bool(result.get("solvable")),

@@ -1,6 +1,7 @@
 #pragma once
 #include "solver.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <queue>
 
 inline AC3_result solver::solve_sudoko(state initial)
@@ -38,31 +39,42 @@ inline bool solver::backtrack_ac3(state &current, AC3_result &full_result,
         return true;
     }
 
+    // MRV for finding the solution quickly
+    int best_r = -1, best_c = -1;
+    int min_domain = DOMAIN_SIZE + 1;
+
     for (int r = 0; r < ROWS; ++r)
     {
         for (int c = 0; c < COLS; ++c)
         {
-            if (reduced_board.board[r][c] == 0)
+            if (reduced_board.board[r][c] == 0 and domains[r][c].size() < size_t(min_domain))
             {
-                for (auto &element : domains[r][c])
-                {
-                    state next_board = reduced_board;
-                    next_board.board[r][c] = element;
-
-                    auto next_domains = domains;
-                    next_domains[r][c] = {element};
-                    full_result.trace.push_back({next_board.board, next_domains, {r, c}, {-1, -1}, 0, true});
-
-                    if (backtrack_ac3(next_board, full_result, next_domains, {r, c}))
-                    {
-                        current = next_board;
-                        return true;
-                    }
-                }
-                return false;
+                min_domain = domains[r][c].size();
+                best_r = r;
+                best_c = c;
             }
         }
     }
+
+    if (best_r == -1)
+        return false;
+
+    for (auto &element : domains[best_r][best_c])
+    {
+        state next_board = reduced_board;
+        next_board.board[best_r][best_c] = element;
+
+        auto next_domains = domains;
+        next_domains[best_r][best_c] = {element};
+        full_result.trace.push_back({next_board.board, next_domains, {best_r, best_c}, {-1, -1}, 0, true});
+
+        if (backtrack_ac3(next_board, full_result, next_domains, {best_r, best_c}))
+        {
+            current = next_board;
+            return true;
+        }
+    }
+
     return false;
 }
 

@@ -40,7 +40,10 @@ class solver
                               std::array<std::array<std::vector<int>, COLS>, ROWS> current_domains = {},
                               cell guessed_cell = {-1, -1});
 
-    constexpr static bool backtrack_solvable(state &test);
+    constexpr static bool backtrack_solvable(state &test, std::array<std::array<bool, DOMAIN_SIZE + 1>, ROWS> &row_used,
+                                             std::array<std::array<bool, DOMAIN_SIZE + 1>, COLS> &col_used,
+                                             std::array<std::array<bool, DOMAIN_SIZE + 1>, 9> &box_used,
+                                             int empty_cells);
 
     template <std::uniform_random_bit_generator RNG> constexpr static bool backtrack_solve(state &test, RNG &gen);
 };
